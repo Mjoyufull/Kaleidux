@@ -207,6 +207,9 @@ kldctl morph 'text=Kaleidux'
 
 # Save the current wallpaper frame
 kldctl frame --file wallpaper.png
+
+# Save the output with its shaders and morphs
+kldctl frame --composited --file composition.png
 ```
 
 ## Configuration

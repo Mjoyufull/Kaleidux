@@ -177,9 +177,13 @@ pub(crate) fn process_frame_callbacks(
         let should_request =
             (r.needs_redraw || r.transition_active || pending_video) && !barrier_blocks;
         if should_request && let Some(layer_surface) = backend.surfaces.get(name) {
-            if r.needs_redraw && !r.presented_surface_buffer {
+            if r.take_immediate_capture_redraw() || (r.needs_redraw && !r.presented_surface_buffer)
+            {
+                // The compositor can suppress callbacks for a covered output.
+                // A one-shot capture uses one redraw and then leaves normal pacing in place.
                 // An unmapped layer-shell surface can wait indefinitely for a
                 // frame callback. A shader or morph has no media upload to map it.
+                let previous_present = r.last_present_time;
                 let rendered = r
                     .render(
                         renderer::BackendContext::Wayland {
@@ -190,7 +194,7 @@ pub(crate) fn process_frame_callbacks(
                         loop_start,
                     )
                     .is_ok()
-                    && r.presented_surface_buffer;
+                    && r.last_present_time > previous_present;
                 *callback_flush_needed |= rendered;
                 if rendered && !ctx.first_frame_recorded {
                     ctx.metrics.record_first_frame();

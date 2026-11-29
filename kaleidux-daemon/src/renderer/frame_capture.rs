@@ -1,9 +1,10 @@
-//! Copies a single base wallpaper frame to a bounded readback buffer on request.
+//! Captures a base frame or a one-shot render of an output's composition.
 
 use super::{Renderer, TransitionUniforms, WgpuContext, YuvFormat};
 use anyhow::{Context, Result};
 use image::ImageEncoder;
 use std::{sync::Arc, time::Duration};
+use tokio::sync::oneshot;
 use wgpu::util::DeviceExt;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -11,11 +12,19 @@ const LABEL: &str = "Wallpaper frame capture";
 
 pub(crate) struct FrameReadback {
     context: Arc<WgpuContext>,
+    pixels: FrameCopy,
+    ready: oneshot::Receiver<Result<(), wgpu::BufferAsyncError>>,
+}
+
+struct FrameCopy {
     buffer: wgpu::Buffer,
     size: wgpu::Extent3d,
     row_pitch: u32,
-    ready: tokio::sync::oneshot::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    premultiplied_srgb: Option<bool>,
 }
+
+mod composited;
+pub(super) use composited::CompositedCapture;
 
 impl Renderer {
     pub(crate) fn capture_wallpaper_frame(&mut self, max_size: u32) -> Result<FrameReadback> {
@@ -25,28 +34,13 @@ impl Renderer {
         );
         let (width, height) = self.content_size();
         let (capture_width, capture_height) = scaled_dimensions(width, height, max_size);
-        let size = wgpu::Extent3d {
-            width: capture_width,
-            height: capture_height,
-            depth_or_array_layers: 1,
-        };
-        let texture = self.ctx.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(LABEL),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let row_pitch = (capture_width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let buffer = self.ctx.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(LABEL),
-            size: u64::from(row_pitch) * u64::from(capture_height),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
+        let texture = capture_texture(
+            &self.ctx,
+            capture_width,
+            capture_height,
+            FORMAT,
+            wgpu::TextureUsages::COPY_SRC,
+        );
         let mut encoder = self.ctx.device.create_command_encoder(&Default::default());
         if let Some(frame) = self.native_wayland_snapshot_frame.take() {
             let result = self.capture_retained_video(&frame, &texture);
@@ -56,32 +50,9 @@ impl Renderer {
             let (pipeline, group) = self.capture_source(width, height)?;
             draw_capture(&mut encoder, &texture, &pipeline, &group);
         }
-        encoder.copy_texture_to_buffer(
-            texture.as_image_copy(),
-            wgpu::ImageCopyBuffer {
-                buffer: &buffer,
-                layout: wgpu::ImageDataLayout {
-                    offset: 0,
-                    bytes_per_row: Some(row_pitch),
-                    rows_per_image: Some(capture_height),
-                },
-            },
-            size,
-        );
+        let pixels = FrameCopy::encode(&self.ctx, &mut encoder, &texture, None);
         self.ctx.submit([encoder.finish()]);
-        let (notify, ready) = tokio::sync::oneshot::channel();
-        buffer
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
-                let _ = notify.send(result);
-            });
-        Ok(FrameReadback {
-            context: self.ctx.clone(),
-            buffer,
-            size,
-            row_pitch,
-            ready,
-        })
+        Ok(pixels.map(&self.ctx))
     }
 
     fn capture_retained_video(
@@ -135,16 +106,24 @@ impl Renderer {
             params: [[0.0; 4]; 7],
             layout: self.layout_uniform(),
         };
+        let group = self.capture_blit_group(view, &uniforms);
+        Ok((self.ctx.get_blit_pipeline(FORMAT), Arc::new(group)))
+    }
+
+    fn capture_blit_group(
+        &self,
+        view: &wgpu::TextureView,
+        uniforms: &TransitionUniforms,
+    ) -> wgpu::BindGroup {
         let uniform = self
             .ctx
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(LABEL),
-                contents: bytemuck::bytes_of(&uniforms),
+                contents: bytemuck::bytes_of(uniforms),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
-        let group = self
-            .ctx
+        self.ctx
             .device
             .create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(LABEL),
@@ -163,8 +142,7 @@ impl Renderer {
                         resource: wgpu::BindingResource::Sampler(&self.sampler_linear),
                     },
                 ],
-            });
-        Ok((self.ctx.get_blit_pipeline(FORMAT), Arc::new(group)))
+            })
     }
 }
 
@@ -185,22 +163,141 @@ impl FrameReadback {
     }
 
     fn encode_png(self) -> Result<Vec<u8>> {
-        let mapped = self.buffer.slice(..).get_mapped_range();
-        let row_bytes = (self.size.width * 4) as usize;
-        let rgba = if self.row_pitch as usize == row_bytes {
+        let FrameCopy {
+            buffer,
+            size,
+            row_pitch,
+            premultiplied_srgb,
+        } = self.pixels;
+        let mapped = buffer.slice(..).get_mapped_range();
+        let row_bytes = (size.width * 4) as usize;
+        let mut rgba = if row_pitch as usize == row_bytes {
             std::borrow::Cow::Borrowed(&*mapped)
         } else {
-            let mut packed = Vec::with_capacity(row_bytes * self.size.height as usize);
-            for row in mapped.chunks_exact(self.row_pitch as usize) {
+            let mut packed = Vec::with_capacity(row_bytes * size.height as usize);
+            for row in mapped.chunks_exact(row_pitch as usize) {
                 packed.extend_from_slice(&row[..row_bytes]);
             }
             std::borrow::Cow::Owned(packed)
         };
-        let result = encode_rgba(&rgba, self.size.width, self.size.height);
+        if let Some(srgb) = premultiplied_srgb
+            && rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| (1..255).contains(&pixel[3]))
+        {
+            unpremultiply(rgba.to_mut(), srgb);
+        }
+        let result = encode_rgba(&rgba, size.width, size.height);
         drop(rgba);
         drop(mapped);
-        self.buffer.unmap();
+        buffer.unmap();
         result
+    }
+}
+
+impl FrameCopy {
+    fn encode(
+        ctx: &WgpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+        premultiplied_srgb: Option<bool>,
+    ) -> Self {
+        let size = texture.size();
+        let row_pitch = (size.width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(LABEL),
+            size: u64::from(row_pitch) * u64::from(size.height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::ImageCopyBuffer {
+                buffer: &buffer,
+                layout: wgpu::ImageDataLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row_pitch),
+                    rows_per_image: Some(size.height),
+                },
+            },
+            size,
+        );
+        Self {
+            buffer,
+            size,
+            row_pitch,
+            premultiplied_srgb,
+        }
+    }
+
+    fn map(self, context: &Arc<WgpuContext>) -> FrameReadback {
+        let (notify, ready) = oneshot::channel();
+        self.buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = notify.send(result);
+            });
+        FrameReadback {
+            context: context.clone(),
+            pixels: self,
+            ready,
+        }
+    }
+}
+
+fn capture_texture(
+    ctx: &WgpuContext,
+    width: u32,
+    height: u32,
+    format: wgpu::TextureFormat,
+    usage: wgpu::TextureUsages,
+) -> wgpu::Texture {
+    ctx.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(LABEL),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
+        view_formats: &[],
+    })
+}
+
+fn unpremultiply(rgba: &mut [u8], srgb: bool) {
+    let decode = |byte: u8| {
+        let channel = f32::from(byte) / 255.0;
+        if !srgb {
+            channel
+        } else if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let linear: [f32; 256] = std::array::from_fn(|byte| decode(byte as u8));
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        let alpha = pixel[3];
+        if alpha == 0 || alpha == 255 {
+            continue;
+        }
+        for component in &mut pixel[..3] {
+            let straight = (linear[usize::from(*component)] * 255.0 / f32::from(alpha)).min(1.0);
+            let encoded = if !srgb {
+                straight
+            } else if straight <= 0.0031308 {
+                12.92 * straight
+            } else {
+                1.055 * straight.powf(1.0 / 2.4) - 0.055
+            };
+            *component = (encoded * 255.0).round() as u8;
+        }
     }
 }
 

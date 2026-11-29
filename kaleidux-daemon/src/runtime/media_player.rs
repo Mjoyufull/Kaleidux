@@ -3,12 +3,22 @@
 use kaleidux_common::{MediaPlayerRequest, Response};
 
 #[cfg(not(feature = "desktop-player"))]
-pub(crate) async fn handle(_: MediaPlayerRequest) -> Response {
-    Response::Error("This build has no desktop player support".into())
+#[derive(Clone)]
+pub(crate) struct Client;
+
+#[cfg(not(feature = "desktop-player"))]
+impl Client {
+    pub(crate) fn new() -> Self {
+        Self
+    }
+
+    pub(crate) async fn handle(&self, _: MediaPlayerRequest) -> Response {
+        Response::Error("This build has no desktop player support".into())
+    }
 }
 
 #[cfg(feature = "desktop-player")]
-pub(crate) use mpris::handle;
+pub(crate) use mpris::Client;
 
 #[cfg(feature = "desktop-player")]
 mod mpris {
@@ -20,7 +30,7 @@ mod mpris {
     use glib::{Variant, VariantTy};
     use kaleidux_common::{MediaPlayerAction, MediaPlayerStatus, PlaybackState};
     use std::collections::HashMap;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use tokio::sync::Semaphore;
 
@@ -30,36 +40,54 @@ mod mpris {
     const PROPERTIES_INTERFACE: &str = "org.freedesktop.DBus.Properties";
     const CALL_TIMEOUT_MS: i32 = 350;
     const REQUEST_TIMEOUT: Duration = Duration::from_millis(1600);
-    static REQUESTS: Semaphore = Semaphore::const_new(4);
-    static CONNECTION: Mutex<Option<DBusConnection>> = Mutex::new(None);
-
     type Properties = HashMap<String, Variant>;
 
-    pub(crate) async fn handle(request: MediaPlayerRequest) -> Response {
-        let Ok(permit) = REQUESTS.try_acquire() else {
-            return Response::Error("Desktop player requests are busy".into());
-        };
-        let cancel = Cancellable::new();
-        let worker_cancel = cancel.clone();
-        let worker = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            execute(request, &worker_cancel)
-        });
-        match tokio::time::timeout(REQUEST_TIMEOUT, worker).await {
-            Ok(Ok(Ok(response))) => response,
-            Ok(Ok(Err(error))) => Response::Error(format!("{error:#}")),
-            Ok(Err(_)) => Response::Error("Desktop player worker stopped".into()),
-            Err(_) => {
-                cancel.cancel();
-                Response::Error("Desktop player request timed out".into())
+    #[derive(Clone)]
+    pub(crate) struct Client {
+        requests: Arc<Semaphore>,
+        connection: Arc<Mutex<Option<DBusConnection>>>,
+    }
+
+    impl Client {
+        pub(crate) fn new() -> Self {
+            Self {
+                requests: Arc::new(Semaphore::new(4)),
+                connection: Arc::new(Mutex::new(None)),
+            }
+        }
+
+        pub(crate) async fn handle(&self, request: MediaPlayerRequest) -> Response {
+            let Ok(permit) = self.requests.clone().try_acquire_owned() else {
+                return Response::Error("Desktop player requests are busy".into());
+            };
+            let cancel = Cancellable::new();
+            let worker_cancel = cancel.clone();
+            let connection = self.connection.clone();
+            let worker = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let bus = session_bus(&connection, &worker_cancel)
+                    .context("Cannot connect to the desktop session bus")?;
+                execute(&bus, request, &worker_cancel)
+            });
+            match tokio::time::timeout(REQUEST_TIMEOUT, worker).await {
+                Ok(Ok(Ok(response))) => response,
+                Ok(Ok(Err(error))) => Response::Error(format!("{error:#}")),
+                Ok(Err(_)) => Response::Error("Desktop player worker stopped".into()),
+                Err(_) => {
+                    cancel.cancel();
+                    Response::Error("Desktop player request timed out".into())
+                }
             }
         }
     }
 
-    fn session_bus(cancel: &Cancellable) -> Result<DBusConnection> {
-        if let Some(connection) = CONNECTION
+    fn session_bus(
+        cached: &Mutex<Option<DBusConnection>>,
+        cancel: &Cancellable,
+    ) -> Result<DBusConnection> {
+        if let Some(connection) = cached
             .lock()
-            .unwrap()
+            .map_err(|_| anyhow::anyhow!("Desktop player connection state is poisoned"))?
             .as_ref()
             .filter(|connection| !connection.is_closed())
         {
@@ -73,8 +101,16 @@ mod mpris {
             None,
             Some(cancel),
         )?;
-        *CONNECTION.lock().unwrap() = Some(connection.clone());
-        Ok(connection)
+        let mut cached = cached
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Desktop player connection state is poisoned"))?;
+        if cached.as_ref().is_none_or(DBusConnection::is_closed) {
+            *cached = Some(connection);
+        }
+        Ok(cached
+            .as_ref()
+            .context("Desktop player connection is missing")?
+            .clone())
     }
 
     fn read_properties(
@@ -105,9 +141,11 @@ mod mpris {
         Ok((playback, properties))
     }
 
-    fn execute(request: MediaPlayerRequest, cancel: &Cancellable) -> Result<Response> {
-        let connection =
-            session_bus(cancel).context("Cannot connect to the desktop session bus")?;
+    fn execute(
+        connection: &DBusConnection,
+        request: MediaPlayerRequest,
+        cancel: &Cancellable,
+    ) -> Result<Response> {
         let answer = connection.call_sync(
             Some("org.freedesktop.DBus"),
             "/org/freedesktop/DBus",
@@ -128,13 +166,13 @@ mod mpris {
         let mut selected = None;
         if let Some(player) = request.player {
             if let Some(name) = named_player(&names, &player) {
-                let (state, properties) = read_properties(&connection, name, cancel)?;
+                let (state, properties) = read_properties(connection, name, cancel)?;
                 selected = Some((name, state, properties));
             }
         } else {
             let mut last_error = None;
             for name in &names {
-                let (state, properties) = match read_properties(&connection, name, cancel) {
+                let (state, properties) = match read_properties(connection, name, cancel) {
                     Ok(player) => player,
                     Err(error) => {
                         last_error = Some(error);

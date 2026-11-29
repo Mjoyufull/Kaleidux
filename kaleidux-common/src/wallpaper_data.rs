@@ -12,6 +12,9 @@ pub struct FrameRequest {
     /// Decode from the selected excerpt start instead of reading the GPU frame.
     #[serde(default)]
     pub first: bool,
+    /// Read the rendered output with its shaders and morphs.
+    #[serde(default)]
+    pub composited: bool,
     /// Optional local file that has yet to be selected.
     pub source: Option<String>,
     /// Offset from the scene start, or from zero when a source is supplied.

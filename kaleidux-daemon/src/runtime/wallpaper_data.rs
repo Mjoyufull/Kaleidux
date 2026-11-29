@@ -160,6 +160,15 @@ impl MainLoopContext {
             }
             let result = match work {
                 FrameWork::Current(readback) => readback.png().await,
+                FrameWork::Composited(frame) => {
+                    match tokio::time::timeout(std::time::Duration::from_secs(2), frame).await {
+                        Ok(Ok(readback)) => readback.png().await,
+                        Ok(Err(_)) => {
+                            Err(anyhow::anyhow!("Output disconnected during frame capture"))
+                        }
+                        Err(_) => Err(anyhow::anyhow!("Output did not render a frame in time")),
+                    }
+                }
                 FrameWork::First {
                     source,
                     at_ns,
@@ -180,6 +189,10 @@ impl MainLoopContext {
         anyhow::ensure!(
             (1..=MAX_FRAME_EDGE).contains(&max_size),
             "Frame size must be 1..={MAX_FRAME_EDGE}"
+        );
+        anyhow::ensure!(
+            !request.composited || !request.first,
+            "Choose composited capture or first-frame export"
         );
         if request.first
             && let Some(source) = request.source
@@ -249,6 +262,20 @@ impl MainLoopContext {
                 .is_some_and(|player| player.renders_natively()),
             "Current frame is unavailable in the native mpv overlay"
         );
+        if request.composited {
+            anyhow::ensure!(
+                renderer.configured
+                    && !self.display_power_suspended
+                    && !self.powered_off_outputs.contains(&name),
+                "Output is unavailable for composited capture"
+            );
+            if let Some(readback) = renderer.capture_native_surface(max_size) {
+                return Ok(FrameWork::Current(readback?));
+            }
+            return Ok(FrameWork::Composited(
+                renderer.request_composited_capture(max_size)?,
+            ));
+        }
         Ok(FrameWork::Current(
             renderer.capture_wallpaper_frame(max_size)?,
         ))
@@ -257,6 +284,7 @@ impl MainLoopContext {
 
 enum FrameWork {
     Current(crate::renderer::frame_capture::FrameReadback),
+    Composited(oneshot::Receiver<crate::renderer::frame_capture::FrameReadback>),
     First {
         source: String,
         at_ns: u64,

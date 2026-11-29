@@ -287,6 +287,7 @@ impl MainLoopContext {
         let cmd_tx_clone = cmd_tx.clone();
         let ipc_permits = Arc::new(tokio::sync::Semaphore::new(IPC_CONCURRENCY_LIMIT));
         let frame_export = Arc::new(tokio::sync::Semaphore::new(1));
+        let desktop_player = crate::runtime::media_player::Client::new();
         let (morph_events, _) = tokio::sync::broadcast::channel(64);
         let morph_events_ipc = morph_events.clone();
         let morph_watch_slots = Arc::new(tokio::sync::Semaphore::new(8));
@@ -300,6 +301,7 @@ impl MainLoopContext {
                     Ok((mut stream, _)) => {
                         let cmd_tx = cmd_tx_clone.clone();
                         let frame_export = frame_export.clone();
+                        let desktop_player = desktop_player.clone();
                         let morph_events = morph_events_ipc.clone();
                         let morph_watch_slots = morph_watch_slots.clone();
                         tokio::spawn(async move {
@@ -341,7 +343,7 @@ impl MainLoopContext {
                                 return;
                             }
                             if let Request::MediaPlayer(request) = req {
-                                let response = crate::runtime::media_player::handle(request).await;
+                                let response = desktop_player.handle(request).await;
                                 let _ = tokio::time::timeout(
                                     IPC_RESPONSE_TIMEOUT,
                                     crate::runtime::ipc::write_response(&mut stream, response),

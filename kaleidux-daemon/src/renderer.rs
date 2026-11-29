@@ -436,6 +436,7 @@ pub struct Renderer {
     final_i420_bind_group: Option<Arc<wgpu::BindGroup>>,
     native_wayland_snapshot_frame: Option<crate::video::VideoFrame>,
     active_yuv_source: Option<YuvSource>,
+    composited_capture: Option<frame_capture::CompositedCapture>,
     layers: layers::Layers,
 }
 
@@ -522,6 +523,7 @@ impl Renderer {
             needs_redraw: true,
             last_present_time: std::time::Instant::now(),
             presented_surface_buffer: false,
+            composited_capture: None,
             last_presentation_feedback_request: None,
             frame_callback_pending: false,
             last_frame_request: None,

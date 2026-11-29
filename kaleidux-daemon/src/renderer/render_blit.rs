@@ -63,7 +63,7 @@ impl super::Renderer {
         context: BackendContext,
         encoder: wgpu::CommandEncoder,
         output: wgpu::SurfaceTexture,
-        view: &wgpu::TextureView,
+        capture: Option<wgpu::Texture>,
         render_start: std::time::Instant,
     ) {
         debug!(
@@ -74,12 +74,16 @@ impl super::Renderer {
         );
 
         let mut encoder = encoder;
+        let view = capture
+            .as_ref()
+            .unwrap_or(&output.texture)
+            .create_view(&Default::default());
         let size = [self.config.width, self.config.height];
         {
             let target = self
                 .layers
                 .base_view(&self.ctx, size[0], size[1])
-                .unwrap_or(view);
+                .unwrap_or(&view);
             let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Black Frame Render Pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -98,9 +102,9 @@ impl super::Renderer {
 
         if self.layers.requires_composition() {
             self.layers
-                .render(&self.ctx, &mut encoder, view, size, render_start, 1.0);
+                .render(&self.ctx, &mut encoder, &view, size, render_start, 1.0);
         }
-        self.ctx.submit(std::iter::once(encoder.finish()));
+        self.submit_surface_frame(encoder, capture, &output.texture);
         if self.layer_uses_display_clock()
             && let BackendContext::Wayland { surface, qh, .. } = &context
         {

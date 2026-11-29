@@ -92,10 +92,6 @@ impl super::Renderer {
                 surface_acquire_duration.as_secs_f64() * 1000.0
             );
         }
-        let view = output
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-
         let mut encoder = self
             .ctx
             .device
@@ -106,6 +102,7 @@ impl super::Renderer {
         if !self.render_transition_layer(&mut encoder, frame_time) {
             return Ok(());
         }
+        let capture = self.composited_capture_target();
 
         // Removed the "else if self.transition_active { ... }" block because we moved ensure_composition_texture
         // to the top and we log missing resources above.
@@ -125,7 +122,7 @@ impl super::Renderer {
         let blit_source = match self.select_blit_source() {
             Some(source) => source,
             None => {
-                self.present_black_frame(context, encoder, output, &view, render_start);
+                self.present_black_frame(context, encoder, output, capture, render_start);
                 return Ok(());
             }
         };
@@ -140,6 +137,10 @@ impl super::Renderer {
             return Ok(());
         }
 
+        let view = capture
+            .as_ref()
+            .unwrap_or(&output.texture)
+            .create_view(&Default::default());
         let size = [self.config.width, self.config.height];
         let stage_base = self.layers.base_view(&self.ctx, size[0], size[1]);
         let format = if stage_base.is_some() {
@@ -207,7 +208,7 @@ impl super::Renderer {
             self.layers
                 .render(&self.ctx, &mut encoder, &view, size, frame_time, progress);
         }
-        self.ctx.submit(std::iter::once(encoder.finish()));
+        self.submit_surface_frame(encoder, capture, &output.texture);
         if let (Some(source), Some(metrics)) = (final_yuv, &self.metrics) {
             use crate::observability::video_backend::VideoBackendMetricKind;
             let metric = match source.origin {

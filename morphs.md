@@ -306,3 +306,15 @@ until it closes. Omit `output` to follow all outputs. For example, an event
 can be `{"output":"DP-1","action":"next","gesture":"primary","position":[0.5,0.25]}`.
 The media player request returns `{"MediaPlayer":null}` or a status object
 under the same key. Relative seek uses `{"type":"seek","offset_us":-10000000}`.
+
+Use `kldctl frame --composited --file output.png` to capture the rendered
+wallpaper and its shaders and morphs. This works with shader-only and
+morph-only outputs. Use `--max-size` to resize the export. The PNG contains
+the Kaleidux render surface. Independent Wayland surfaces such as the
+favorite button are outside that surface. The native mpv overlay requires
+the composed mpv path for capture. `kldctl frame` still captures the base
+media frame for scripts that prepare reveal maps.
+
+```json
+{"method":"frame","params":{"output":"DP-1","composited":true,"max_size":1280}}
+```

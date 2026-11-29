@@ -12,6 +12,9 @@ pub(crate) struct FrameArgs {
     /// Decode the first frame of the current scene
     #[arg(long)]
     first: bool,
+    /// Export the rendered output with its shaders and morphs
+    #[arg(long, conflicts_with = "first")]
+    composited: bool,
     /// Decode a local media file before selecting it as wallpaper
     #[arg(long, requires = "first", conflicts_with = "output")]
     source: Option<PathBuf>,
@@ -39,6 +42,7 @@ impl FrameArgs {
         Ok(FrameRequest {
             output: self.output,
             first: self.first,
+            composited: self.composited,
             source: self.source.map(super::media_locator).transpose()?,
             at_ns,
             max_size: self.max_size,
