@@ -241,6 +241,9 @@ fn prepare_layer_in(
     let mut intensity = 0.7f32;
     let mut font = None;
     let mut colour = "#ffffff";
+    let mut bitmap_fit = None;
+    let mut bitmap_align_left = false;
+    let mut bitmap_radius = 0.0f32;
     for option in options.split('|').filter(|option| !option.is_empty()) {
         let (key, value) = option
             .split_once('=')
@@ -272,6 +275,31 @@ fn prepare_layer_in(
             }
             "font" if stage == LayerStage::Morph => font = Some(value),
             "colour" | "color" if stage == LayerStage::Morph => colour = value,
+            "fit"
+                if stage == LayerStage::Morph
+                    && (name.starts_with("text=") || name.starts_with("image=")) =>
+            {
+                bitmap_fit = Some(match value {
+                    "contain" => 1u32,
+                    "cover" => 2,
+                    _ => anyhow::bail!("Use fit=contain or fit=cover"),
+                });
+            }
+            "align" if stage == LayerStage::Morph && name.starts_with("text=") => {
+                bitmap_align_left = match value {
+                    "left" => true,
+                    "center" => false,
+                    _ => anyhow::bail!("Use align=left or align=center"),
+                };
+                bitmap_fit.get_or_insert(1);
+            }
+            "radius" if stage == LayerStage::Morph && name.starts_with("image=") => {
+                bitmap_radius = value.parse().context("Use a radius between 0 and 0.5")?;
+                anyhow::ensure!(
+                    (0.0..=0.5).contains(&bitmap_radius),
+                    "Use a radius between 0 and 0.5"
+                );
+            }
             "channel0" | "channel1" | "channel2" | "channel3"
                 if fragment_only && stage != LayerStage::Filter =>
             {
@@ -294,14 +322,27 @@ fn prepare_layer_in(
             _ => anyhow::bail!("Unknown layer option {key:?}"),
         }
     }
+    let bitmap_body = || {
+        if bitmap_fit.is_some() || bitmap_radius > 0.0 {
+            format!(
+                "const BITMAP_FIT: u32 = {}u;\nconst BITMAP_LEFT: bool = {};\nconst BITMAP_RADIUS: f32 = {:.8};\n{}",
+                bitmap_fit.unwrap_or(0),
+                bitmap_align_left,
+                bitmap_radius,
+                include_str!("../shaders/layers/bitmap-fit.wgsl")
+            )
+        } else {
+            include_str!("../shaders/layers/bitmap.wgsl").into()
+        }
+    };
     let body = if stage != LayerStage::Filter
         && let Some(path) = name.strip_prefix("image=")
     {
         assets[0] = Some(super::layer_bitmap::read(Path::new(path))?);
-        include_str!("../shaders/layers/bitmap.wgsl").into()
+        bitmap_body()
     } else if stage == LayerStage::Morph
         && let Some(text) = name.strip_prefix("text=")
-        && (font.is_some() || !text.is_ascii() || colour != "#ffffff")
+        && (font.is_some() || !text.is_ascii() || colour != "#ffffff" || bitmap_fit.is_some())
     {
         assets[0] = Some(super::layer_bitmap::label(
             text,
@@ -309,7 +350,7 @@ fn prepare_layer_in(
             colour,
         )?);
         rectangle.get_or_insert([0.03, 0.03, 0.35, 0.07]);
-        include_str!("../shaders/layers/bitmap.wgsl").into()
+        bitmap_body()
     } else if stage == LayerStage::Filter
         && let Some(path) = name.strip_prefix("parallax=")
     {
@@ -533,17 +574,54 @@ fn read_body(stage: LayerStage, name: &str) -> Result<String> {
         (LayerStage::Morph, "audio-orbit") => {
             return Ok(include_str!("../shaders/layers/audio_orbit.wgsl").into());
         }
-        (LayerStage::Morph, "rain") => {
-            return Ok(include_str!("../shaders/layers/rain.wgsl").into());
+        (LayerStage::Morph, "drizzle" | "rain" | "downpour")
+        | (LayerStage::Filter, "rain-glass") => {
+            let density = match name {
+                "drizzle" => 0.42,
+                "downpour" => 1.0,
+                _ => 0.74,
+            };
+            let rain = include_str!("../shaders/layers/rain.wgsl");
+            let output = if stage == LayerStage::Filter {
+                "let base = sample(uv + rain.offset / frame.size); return vec4<f32>(mix(base.rgb, rain.colour, rain.alpha), base.a);"
+            } else {
+                "return vec4<f32>(rain.colour, rain.alpha);"
+            };
+            return Ok(format!(
+                "const RAIN_DENSITY: f32 = {density:.4};\n{rain}\nfn layer(uv: vec2<f32>) -> vec4<f32> {{ let rain = rain_at(uv); {output} }}"
+            ));
         }
-        (LayerStage::Morph, "snow") => {
-            return Ok(include_str!("../shaders/layers/snow.wgsl").into());
+        (LayerStage::Morph, "snow" | "blizzard") => {
+            let snow = include_str!("../shaders/layers/snow.wgsl");
+            return Ok(format!(
+                "const BLIZZARD: bool = {};\n{snow}",
+                name == "blizzard"
+            ));
         }
-        (LayerStage::Morph, "fog") => return Ok(include_str!("../shaders/layers/fog.wgsl").into()),
+        (LayerStage::Morph, "fog" | "clouds") => {
+            let fog = include_str!("../shaders/layers/fog.wgsl");
+            return Ok(format!("const LOW_FOG: bool = {};\n{fog}", name == "fog"));
+        }
         (LayerStage::Morph, "lightning") => {
             return Ok(include_str!("../shaders/layers/lightning.wgsl").into());
         }
         (LayerStage::Morph, "heart") => return Ok(HEART.into()),
+        (
+            LayerStage::Morph,
+            "glass-panel" | "glass-lyrics" | "glass-prev" | "glass-play" | "glass-pause"
+            | "glass-next",
+        ) => {
+            let role = match name {
+                "glass-panel" => 0,
+                "glass-lyrics" => 1,
+                "glass-prev" => 2,
+                "glass-play" => 3,
+                "glass-pause" => 4,
+                _ => 5,
+            };
+            let glass = include_str!("../shaders/layers/glass.wgsl");
+            return Ok(format!("const GLASS_ROLE: u32 = {role}u;\n{glass}"));
+        }
         (LayerStage::Morph, "pointer") => {
             return Ok("fn layer(uv: vec2<f32>) -> vec4<f32> { return vec4<f32>(0.0); }".into());
         }
@@ -708,13 +786,24 @@ mod tests {
             (LayerStage::Filter, "mono"),
             (LayerStage::Filter, "pan"),
             (LayerStage::Filter, "parallax|intensity=0.8"),
+            (LayerStage::Filter, "rain-glass"),
             (LayerStage::Morph, "spectrum"),
             (LayerStage::Morph, "audio-orbit"),
             (LayerStage::Morph, "rain"),
             (LayerStage::Morph, "snow"),
             (LayerStage::Morph, "fog"),
+            (LayerStage::Morph, "drizzle"),
+            (LayerStage::Morph, "downpour"),
+            (LayerStage::Morph, "clouds"),
+            (LayerStage::Morph, "blizzard"),
             (LayerStage::Morph, "lightning"),
             (LayerStage::Morph, "heart"),
+            (LayerStage::Morph, "glass-panel"),
+            (LayerStage::Morph, "glass-lyrics"),
+            (LayerStage::Morph, "glass-prev"),
+            (LayerStage::Morph, "glass-play"),
+            (LayerStage::Morph, "glass-pause"),
+            (LayerStage::Morph, "glass-next"),
             (LayerStage::Morph, "pulse"),
             (LayerStage::Morph, "text=Kaleidux"),
         ] {

@@ -115,6 +115,7 @@ enum Commands {
         output: Option<String>,
     },
     /// Print the configured shader and morph order as JSON
+    #[command(alias = "morphs")]
     Layers {
         #[arg(short, long)]
         output: Option<String>,

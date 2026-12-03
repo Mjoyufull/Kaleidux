@@ -735,6 +735,10 @@ impl super::Renderer {
             .is_some_and(|interval| interval.is_zero())
     }
 
+    pub(crate) fn has_layer_animation(&self) -> bool {
+        self.layers.frame_interval().is_some()
+    }
+
     pub(crate) fn layer_animation_deadline(&self) -> Option<Instant> {
         if self.needs_redraw || self.transition_active || self.frame_callback_pending {
             return None;

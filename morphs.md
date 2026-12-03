@@ -224,38 +224,53 @@ properties. `kldctl react` sends the same pointer and audio data used by
 shaders. The audio bridge supplies 128 values by repeating the 64 bands
 for each channel.
 
-The player example uses Kaleidux's MPRIS API for track info, local album
-art and playback controls. Pass `--lyrics PATH` for a timed LRC file or
-`--lyrics-dir DIR` to select `Artist - Title.lrc` or `Title.lrc` by track.
-It shows the surrounding lines and highlights the current lyric. Adjust
-`--group`, `--rect`, `--font`, `--lyrics-font`, `--colour`, `--dim` and
-`--art` for your desktop. The buttons control the player shown in the card.
+The player uses a glass card with fitted album art, beveled controls and a
+separate caption card that highlights the current line. Use `--style retro`
+for the original layout. The buttons control the desktop player shown in
+the card. Adjust `--group`, `--rect`, `--font`, `--lyrics-font`, `--colour`,
+`--dim` and `--art` to fit your desktop.
 
 ```sh
-kldctl player
-kldctl player --player mpv play-pause
-kldctl player seek -10
-python3 examples/player-morph.py --lyrics-dir ~/Music/Lyrics --lyrics-font 'Sans 24'
+./target/release/kldctl player
+./target/release/kldctl player play-pause
+./target/release/kldctl player seek -10
+python3 examples/player-morph.py --fetch-lyrics --lyrics-font 'Sans 24'
+python3 examples/player-morph.py --style retro
 ```
+
+The examples use `target/release/kldctl` from the checkout when available.
+Pass `KLDCTL` to choose a different binary. `--fetch-lyrics` sends the track
+title, artist, album and duration to LRCLIB and caches matched timed lyrics
+under `$XDG_CACHE_HOME/kaleidux/lyrics` or `~/.cache/kaleidux/lyrics`. Use
+`--lyrics PATH` for a single LRC file. Use `--lyrics-dir DIR` for
+`Artist - Title.lrc` or `Title.lrc` files and combine it with
+`--fetch-lyrics` to fetch tracks missing locally. [LRCLIB API](https://lrclib.net/docs)
 
 `kldctl player` prints JSON with track info, position, duration, artwork
 references and supported controls, or `null` when no player matches. It
 prefers playing players, then paused players. Use `--player` to choose
-one. An artwork URL is available to clients. Only local file artwork is
-shown by the example. The `desktop-player` Cargo feature is enabled in
-the default and Wayland builds.
+one. The example shows local artwork. Desktop mpv appears when it exports
+an MPRIS service through a plugin. [mpv-mpris](https://github.com/hoyon/mpv-mpris)
+
+Text morphs accept `fit=contain` and `align=left` or `align=center` to
+preserve glyph proportions. Image morphs also accept `fit=cover` and a
+corner `radius=0..0.5` relative to their shorter edge.
 
 ## Weather effects
 
-Use `rain`, `snow`, `fog` and `lightning` independently or together. A
-local provider can call `examples/weather-morph.py` with its current
-condition. Supply your own condition-to-layer mapping with `--mapping` or
-use `morph --group weather` directly with any custom shaders.
+Rain has wind-driven layers at different depths and slower beads and
+runoff close to the screen. Weather profiles include drizzle, downpour,
+clouds, drifting fog, snow, blizzards and branching lightning. The
+`rain-glass` shader also bends the wallpaper through the drops. The weather
+helper uses a named morph group so it can sit above an existing shader stack.
 
 ```sh
-python3 examples/weather-morph.py 'light rain'
-kldctl morph --group weather snow --fps 30
+python3 examples/weather-morph.py rain
+python3 examples/weather-morph.py thunderstorm
+./target/release/kldctl morph --group weather blizzard --fps 30
 python3 examples/weather-morph.py clear
+./target/release/kldctl shader rain-glass --fps 30
+./target/release/kldctl shader
 python3 examples/weather-morph.py --location 51.5 -0.12
 ```
 
@@ -264,7 +279,8 @@ maps to an array of ordered morphs. For example `rain = ["rain", "fog"]`.
 `--location` polls [Open-Meteo](https://open-meteo.com/en/docs) every 30
 minutes. Use `--source URL` for your own server with the same response
 format. The weather process keeps the last successful effect when the
-forecast is unavailable. `--once` applies a single update.
+forecast is unavailable. Ctrl+C clears the live effect it applied. Use
+`--keep` to leave it up or `--once` to apply a single update.
 
 ## Smooth video loops
 
@@ -314,6 +330,7 @@ the Kaleidux render surface. Independent Wayland surfaces such as the
 favorite button are outside that surface. The native mpv overlay requires
 the composed mpv path for capture. `kldctl frame` still captures the base
 media frame for scripts that prepare reveal maps.
+Choose a new `.png` filename for `--file`.
 
 ```json
 {"method":"frame","params":{"output":"DP-1","composited":true,"max_size":1280}}

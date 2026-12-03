@@ -89,7 +89,7 @@ libmpv2 = { version = "6.0.0", default-features = false, optional = true }
 libmpv2-sys = { version = "4.0.1", optional = true }
 khronos-egl = { version = "6.0.0", features = ["dynamic"] }
 wayland-egl = "0.32.11"
-ffmpeg-next = { version = "9.0.0", default-features = false, features = ["codec", "format", "software-scaling", "software-resampling"], optional = true }
+ffmpeg-next = { version = "9.1.0", default-features = false, features = ["codec", "format", "software-scaling", "software-resampling"], optional = true }
 libva-sys = { version = "0.1.2", optional = true }
 glow = "0.18"
 drm = "0.15"

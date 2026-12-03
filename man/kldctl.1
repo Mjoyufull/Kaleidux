@@ -27,6 +27,7 @@ Report the current selection and scene-relative playback position as JSON. Times
 .B frame [--first | --composited] [--source PATH] [--at SECONDS] [--max-size PIXELS] [--file PATH] [-o OUTPUT]
 Export the ready base wallpaper frame as PNG. With --first, use FFmpeg to open a local file at the start of its selected scene. Use --source to prepare a frame before setting the wallpaper. The default destination is standard output.
 With --composited, capture the output's rendered wallpaper, transitions, shaders and morphs. Independent compositor surfaces are outside the captured frame.
+Use a new .png destination with --file. Existing files are protected.
 .TP
 .B preview PATH [-o OUTPUT]
 Display a candidate while retaining the original wallpaper, queue and slideshow timer. Accepts local media, supported URLs and colours. Wait for pending wallpaper loads to complete before previewing.

@@ -11,6 +11,10 @@ mode=$1
 source=$2
 shift 2
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+kldctl=${KLDCTL:-"$script_dir/../target/release/kldctl"}
+if [ -z "${KLDCTL:-}" ] && [ ! -x "$kldctl" ]; then
+    kldctl=kldctl
+fi
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 trap 'exit 130' INT
@@ -18,7 +22,7 @@ trap 'exit 143' TERM
 
 case "$mode" in
     outline)
-        kldctl frame --first --source "$source" --max-size 768 >"$work/first.png"
+        "$kldctl" frame --first --source "$source" --max-size 768 >"$work/first.png"
         rembg i -m birefnet-general "$work/first.png" "$work/subject.png"
         python3 "$script_dir/reveal-map.py" outline "$work/subject.png" "$work/reveal.png"
         ;;
@@ -31,4 +35,4 @@ case "$mode" in
         ;;
 esac
 
-kldctl set "$source" --reveal-map "$work/reveal.png" "$@"
+"$kldctl" set "$source" --reveal-map "$work/reveal.png" "$@"

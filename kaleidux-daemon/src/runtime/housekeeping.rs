@@ -57,7 +57,7 @@ impl MainLoopContext {
                 && !self
                     .renderers
                     .values()
-                    .any(|renderer| renderer.transition_active)
+                    .any(|renderer| renderer.transition_active || renderer.has_layer_animation())
             {
                 warn!(
                     "[WAKE] high_loop_rate={:.1}/s idle_delta={} hot_delta={} window_ms={:.1}",

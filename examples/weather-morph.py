@@ -3,7 +3,6 @@
 
 import argparse
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -12,25 +11,30 @@ import tomllib
 from urllib.parse import urlencode, urlsplit
 from urllib.request import urlopen
 
+from morph_ipc import client_binary
 
 CONDITIONS = {
     "clear": [],
-    "cloudy": ["fog"],
-    "drizzle": ["rain"],
+    "cloudy": ["clouds"],
+    "drizzle": ["drizzle"],
     "fog": ["fog"],
-    "light rain": ["rain"],
+    "light rain": ["drizzle"],
     "rain": ["rain"],
+    "downpour": ["downpour"],
     "snow": ["snow"],
-    "thunderstorm": ["rain", "lightning"],
+    "blizzard": ["blizzard"],
+    "thunderstorm": ["downpour", "lightning"],
 }
 
 WMO = {
     **dict.fromkeys((0, 1), "clear"),
     **dict.fromkeys((2, 3), "cloudy"),
     **dict.fromkeys((45, 48), "fog"),
-    **dict.fromkeys((51, 53, 55, 56, 57), "drizzle"),
-    **dict.fromkeys((61, 63, 65, 66, 67, 80, 81, 82), "rain"),
-    **dict.fromkeys((71, 73, 75, 77, 85, 86), "snow"),
+    **dict.fromkeys((51, 53, 55, 56, 57, 61, 80), "drizzle"),
+    **dict.fromkeys((63, 66, 67, 81), "rain"),
+    **dict.fromkeys((65, 82), "downpour"),
+    **dict.fromkeys((71, 73, 77, 85), "snow"),
+    **dict.fromkeys((75, 86), "blizzard"),
     **dict.fromkeys((95, 96, 97, 99), "thunderstorm"),
 }
 
@@ -57,20 +61,24 @@ def frame_rate(value):
     return rate
 
 
+def matches_weather(kldctl, output, layers, fps):
+    outputs = json.loads(subprocess.check_output([kldctl, "layers", *output], timeout=9))
+    expected = (layers, fps) if layers else ([], 0)
+    return outputs and all(
+        next(((group["layers"], group["fps"]) for group in target.get("morph_groups", [])
+              if group["name"] == "weather"), ([], 0)) == expected
+        for target in outputs
+    )
+
+
 def apply_condition(kldctl, output, fps, profiles, condition):
     layers = profiles.get(condition.strip().casefold())
     if not isinstance(layers, list) or not all(isinstance(layer, str) for layer in layers):
         raise ValueError(f"No valid layer array for {condition!r}")
-    outputs = json.loads(subprocess.check_output([kldctl, "layers", *output], timeout=9))
-    expected = (layers, fps) if layers else ([], 0)
-    if outputs and all(
-        next(((group["layers"], group["fps"]) for group in target.get("morph_groups", [])
-              if group["name"] == "weather"), ([], 0)) == expected
-        for target in outputs
-    ):
-        return
-    subprocess.run([kldctl, "morph", "--group", "weather", "--fps", str(fps),
-                    *output, "--", *layers], check=True, timeout=9)
+    if not matches_weather(kldctl, output, layers, fps):
+        subprocess.run([kldctl, "morph", "--group", "weather", "--fps", str(fps),
+                        *output, "--", *layers], check=True, timeout=9)
+    return layers
 
 
 def main():
@@ -81,6 +89,7 @@ def main():
     parser.add_argument("--source", help="Use a provider URL returning Open-Meteo weather JSON")
     parser.add_argument("--interval", type=int, default=1800, help="Seconds between live updates")
     parser.add_argument("--once", action="store_true", help="Apply one live update")
+    parser.add_argument("--keep", action="store_true", help="Leave live effects active after Ctrl+C")
     parser.add_argument("--mapping", type=Path, help="TOML [conditions] table")
     parser.add_argument("--output", "-o")
     parser.add_argument("--fps", type=frame_rate, default=30)
@@ -107,13 +116,14 @@ def main():
         source = f"https://api.open-meteo.com/v1/forecast?{query}"
     if source and urlsplit(source).scheme not in ("http", "https"):
         parser.error("Weather sources must use HTTP or HTTPS")
-    kldctl = os.environ.get("KLDCTL", "kldctl")
+    kldctl = client_binary()
     output = ["--output", args.output] if args.output else []
+    applied = []
     try:
         while True:
             try:
                 condition = args.condition if args.condition is not None else live_condition(source)
-                apply_condition(kldctl, output, args.fps, conditions, condition)
+                applied = apply_condition(kldctl, output, args.fps, conditions, condition)
             except (KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
                 print(f"weather-morph: {error}", file=sys.stderr)
                 if args.once or not source:
@@ -122,6 +132,12 @@ def main():
                 return 0
             time.sleep(args.interval)
     except KeyboardInterrupt:
+        if source and not args.keep and not args.once and applied:
+            try:
+                if matches_weather(kldctl, output, applied, args.fps):
+                    apply_condition(kldctl, output, args.fps, {"clear": []}, "clear")
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                print(f"weather-morph: {error}", file=sys.stderr)
         return 0
 
 

@@ -24,13 +24,20 @@ pub(crate) struct FrameArgs {
     /// Limit the longest edge in pixels
     #[arg(long)]
     max_size: Option<u32>,
-    /// Write the PNG to this file instead of stdout
+    /// Write to a new .png file instead of stdout
     #[arg(long)]
     pub(crate) file: Option<PathBuf>,
 }
 
 impl FrameArgs {
     pub(crate) fn request(self) -> Result<FrameRequest> {
+        if let Some(file) = &self.file {
+            anyhow::ensure!(
+                file.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("png")),
+                "Frame output must end in .png"
+            );
+        }
         let at_ns = self
             .at
             .map(|seconds| {
@@ -71,7 +78,9 @@ pub(crate) async fn read_png(stream: UnixStream, file: Option<PathBuf>) -> Resul
         "Incomplete frame PNG"
     );
     if let Some(path) = file {
-        std::fs::write(path, bytes)?;
+        let mut output = std::fs::File::create_new(&path)
+            .with_context(|| format!("Cannot create new frame file {}", path.display()))?;
+        output.write_all(&bytes)?;
     } else {
         std::io::stdout().lock().write_all(&bytes)?;
     }

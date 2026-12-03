@@ -281,6 +281,8 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) and [PROJECT_STANDARDS.md](./PROJECT_ST
 - [Quickshell](https://quickshell.org/)
 - [Eww](https://github.com/elkowar/eww)
 - [KarmaViz](https://github.com/karmatripping/KarmaViz)
+- [Driveclub](https://blog.playstation.com/2014/07/08/first-look-driveclubs-dynamic-weather-in-action/)
+- [LRCLIB](https://lrclib.net/)
 
 ## License
 
