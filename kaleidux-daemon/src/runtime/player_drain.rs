@@ -240,11 +240,12 @@ impl MainLoopContext {
                             r.abort_transition();
                         }
                     }
-                    if !self.pending_video_switches.contains_key(&name) {
-                        if kind != VideoPrepareFailure::Import || !self.retry_appsink_import(&name)
-                        {
-                            self.handle_content_failure(&name, "player_prepare_failed", loop_start);
-                        }
+                    if !self.pending_video_switches.contains_key(&name)
+                        && !(kind == VideoPrepareFailure::Import
+                            && self.retry_appsink_import(&name))
+                        && !self.retry_network_stream(&name, session_id)
+                    {
+                        self.handle_content_failure(&name, "player_prepare_failed", loop_start);
                     }
                 }
             }

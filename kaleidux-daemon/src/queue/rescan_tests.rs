@@ -68,7 +68,7 @@ async fn depth_sidecar_is_excluded_when_restoring_and_updating_the_pool() {
     .await
     .unwrap();
     wait_for_rescan(&queue).await;
-    assert_eq!(queue.pool, [wallpaper.clone()]);
+    assert_eq!(queue.pool.as_slice(), std::slice::from_ref(&wallpaper));
     queue.apply_pool_events(vec![
         crate::cache::PoolEvent::Added(depth.clone()),
         crate::cache::PoolEvent::Modified(depth),

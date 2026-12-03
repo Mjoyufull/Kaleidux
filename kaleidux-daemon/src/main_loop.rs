@@ -37,6 +37,7 @@ const RUNTIME_RECOVERY_RESET_AFTER: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Default)]
 pub(crate) struct RuntimeRecoveryState {
+    pub(crate) network_retry_session: Option<u64>,
     attempts: u8,
     failed_paths: std::collections::HashSet<PathBuf>,
     last_failure_at: Option<Instant>,

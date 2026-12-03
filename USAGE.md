@@ -320,7 +320,7 @@ snapshot cost. A static page is uploaded only when its canvas redraws.
 HTML wallpapers start muted. Set `web-volume` globally or per output to set
 their initial volume and `web-interactive = true` to accept desktop clicks
 and scroll. Use `./target/release/kldctl web --volume 15` or send live
-properties with `./target/release/kldctl web '{"tint":"#365785"}'` while
+properties with `./target/release/kldctl web '{"accent":"#365785"}'` while
 playing `examples/scenes/web-clock`.
 
 Workshop projects can point to a video, local HTML or a 2D scene with

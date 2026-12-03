@@ -6,7 +6,7 @@ use crate::content::sessions::{
 use crate::main_loop::{MainLoopContext, PlayerEventMsg};
 use crate::video::PlayerEventKind;
 use std::time::Instant;
-use tracing::{debug, error};
+use tracing::{debug, error, info};
 
 impl MainLoopContext {
     pub fn drain_player_events(
@@ -100,16 +100,12 @@ impl MainLoopContext {
                         }
                     }
 
-                    if !self.pending_video_switches.contains_key(&event.source_id) {
-                        if event.kind != PlayerEventKind::ImportFailure
-                            || !self.retry_appsink_import(&event.source_id)
-                        {
-                            self.handle_content_failure(
-                                &event.source_id,
-                                &event.reason,
-                                loop_start,
-                            );
-                        }
+                    if !self.pending_video_switches.contains_key(&event.source_id)
+                        && !(event.kind == PlayerEventKind::ImportFailure
+                            && self.retry_appsink_import(&event.source_id))
+                        && !self.retry_network_stream(&event.source_id, event.session_id)
+                    {
+                        self.handle_content_failure(&event.source_id, &event.reason, loop_start);
                     }
                 }
             }
@@ -136,5 +132,49 @@ impl MainLoopContext {
             false,
         );
         true
+    }
+
+    pub(crate) fn retry_network_stream(&mut self, name: &str, failed_session: u64) -> bool {
+        if self
+            .runtime_recoveries
+            .get(name)
+            .is_some_and(|state| state.network_retry_session == Some(failed_session))
+        {
+            return false;
+        }
+        let Some(path) = self
+            .monitor_manager
+            .outputs
+            .get(name)
+            .and_then(|output| output.current_path.as_ref())
+            .filter(|path| {
+                matches!(
+                    crate::media_source::MediaSource::parse(&path.to_string_lossy()),
+                    Ok(crate::media_source::MediaSource::Network(_))
+                )
+            })
+            .cloned()
+        else {
+            return false;
+        };
+        info!("[VIDEO] {name}: opening network source again after session {failed_session} failed");
+        self.reset_startup_output_pending(name);
+        self.load_content_changes(
+            std::collections::HashMap::from([(
+                name.to_owned(),
+                (path, crate::queue::ContentType::Video),
+            )]),
+            "NETWORK-RETRY",
+            false,
+        );
+        if let Some(pending) = self.pending_video_switches.get(name) {
+            self.runtime_recoveries
+                .entry(name.to_owned())
+                .or_default()
+                .network_retry_session = Some(pending.session_id);
+            true
+        } else {
+            false
+        }
     }
 }
