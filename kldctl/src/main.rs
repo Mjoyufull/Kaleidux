@@ -72,6 +72,12 @@ enum Commands {
         /// Update or clear this morph group independently
         #[arg(long)]
         group: Option<String>,
+        /// Paint this group below or above other morphs
+        #[arg(long, default_value_t = 0, allow_negative_numbers = true)]
+        order: i16,
+        /// Animate each update in over 0–1000 milliseconds
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u16).range(0..=1000))]
+        enter_ms: u16,
         /// Arrange layers in a row, column, or grid:COLUMNS
         #[arg(long, value_parser = layers::layout_columns)]
         layout: Option<usize>,
@@ -398,6 +404,8 @@ async fn run() -> anyhow::Result<()> {
             fps,
             output,
             group,
+            order,
+            enter_ms,
             layout,
             bounds,
             gap,
@@ -406,6 +414,7 @@ async fn run() -> anyhow::Result<()> {
                 layer_request(kaleidux_common::LayerStage::Morph, layers, fps, output)?;
             if let Request::LayersSet(selection) = &mut request {
                 selection.group = group;
+                selection.presentation = kaleidux_common::MorphPresentation { order, enter_ms };
                 selection.layout = layout.map(|columns| kaleidux_common::MorphLayout {
                     columns,
                     bounds: bounds.unwrap_or([0.04, 0.04, 0.92, 0.2]),

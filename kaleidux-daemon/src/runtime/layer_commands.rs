@@ -31,6 +31,7 @@ impl CompiledLayers {
         ctx: &mut CommandContext<'_>,
         rule_ticket: Option<u64>,
         group: Option<&str>,
+        presentation: kaleidux_common::MorphPresentation,
     ) -> anyhow::Result<()> {
         if let Some(ticket) = rule_ticket
             && self.targets.iter().any(|(target, _)| {
@@ -79,6 +80,23 @@ impl CompiledLayers {
             "End the current preview before setting a shader wallpaper"
         );
         for (target, pipeline) in self.targets {
+            if tracing::enabled!(tracing::Level::TRACE) {
+                let (count, fps, bytes) = pipeline.as_ref().map_or((0, 0, 0), |layers| {
+                    (layers.names.len(), layers.fps, layers.asset_bytes)
+                });
+                tracing::trace!(
+                    "[LAYERS] output={} stage={:?} named={} enabled={} count={} fps={} bytes={} order={} enter_ms={}",
+                    target.name,
+                    self.stage,
+                    group.is_some(),
+                    count > 0,
+                    count,
+                    fps,
+                    bytes,
+                    presentation.order,
+                    presentation.enter_ms
+                );
+            }
             let starts_wallpaper = self.stage == LayerStage::Wallpaper && pipeline.is_some();
             if self.stage == LayerStage::Wallpaper {
                 super::commands::clear_media(ctx, &target.name);
@@ -94,7 +112,13 @@ impl CompiledLayers {
             ctx.renderers
                 .get_mut(&target.name)
                 .expect("validated output is live")
-                .replace_layers(self.stage, pipeline, rule_ticket.is_some(), group);
+                .replace_layers(
+                    self.stage,
+                    pipeline,
+                    rule_ticket.is_some(),
+                    group,
+                    presentation,
+                );
             if starts_wallpaper && ctx.monitor_manager.has_slideshow_queue(&target.name) {
                 ctx.monitor_manager.mark_transition_completed(&target.name);
             }

@@ -23,6 +23,7 @@ jobs:
             libavcodec-dev \
             libavformat-dev \
             libavutil-dev \
+            libcairo2-dev \
             libclang-dev \
             libdav1d-dev \
             libdrm-dev \
@@ -31,6 +32,7 @@ jobs:
             libgstreamer-plugins-base1.0-dev \
             libgstreamer1.0-dev \
             libmpv-dev \
+            libpango1.0-dev \
             libswresample-dev \
             libswscale-dev \
             libva-dev \

@@ -2,6 +2,7 @@
 """Draw MPRIS track info, local album art and timed lyrics as Kaleidux morphs."""
 
 import argparse
+import configparser
 from bisect import bisect_right
 import json
 import os
@@ -10,10 +11,12 @@ import secrets
 import selectors
 import subprocess
 import sys
+import tempfile
 
 
 from morph_ipc import client_binary, exchange, socket_path
 from player_lyrics import Lyrics
+from player_state import PlayerState
 
 
 def rect_arg(value):
@@ -50,7 +53,7 @@ def retro_layers(args, track, when, lines, action_prefix):
 
     layers = []
     if art and art.is_file() and "|" not in str(art):
-        layers.append(f"image={art.absolute()}|rect={rect(0, .44, .25, .48)}")
+        layers.append(f"image={art.absolute()}|fit=cover|rect={rect(0, .44, .25, .48)}")
     line = bisect_right(when, position) - 1
     previous = lines[line - 1] if line > 0 else ""
     current = lines[line] if line >= 0 else ""
@@ -75,7 +78,7 @@ def retro_layers(args, track, when, lines, action_prefix):
 
 def glass_layers(args, track, when, lines, prefix):
     if not track:
-        return [], []
+        return [], [], []
     left, top, width, height = args.rect
 
     def rect(x, y, w, h):
@@ -85,50 +88,88 @@ def glass_layers(args, track, when, lines, prefix):
         spec = f"{name}|rect={rect(*box)}"
         return f"{spec}|action={prefix}{action}" if action else spec
 
-    def label(value, box, colour, font, align="left"):
+    def label(value, box, colour, font, align="left", action=None):
         text = " ".join(value.replace("|", " ").split())[:120]
         if text:
-            return plate(f"text={text}|font={font}|colour={colour}|fit=contain|align={align}", box)
+            return plate(f"text={text}|font={font}|colour={colour}|fit=contain|align={align}", box, action)
         return None
 
-    card = [plate("glass-panel", (0, .45, 1, .55))]
+    card = [plate("glass-shade", (0, .43, 1, .56))]
     art = args.art or (Path(track["artwork_path"]) if track["artwork_path"] else None)
     if art and art.is_file() and "|" not in str(art):
         card.append(plate(f"image={art.absolute()}|fit=cover|radius=0.19", (.065, .55, .21, .37)))
         leading = .32
     else:
         leading = .10
-    card.append(label(track["title"] or "", (leading, .52, .91-leading, .13), args.colour, args.font))
+    card.append(label(track["title"] or "", (leading, .52, .91-leading, .13), args.colour, emphasis(args.font)))
     card.append(label(", ".join(track["artists"]), (leading, .65, .91-leading, .09), args.dim, args.font))
     controls_x = leading if leading > .1 else .21
+    controls = []
     if track["can_previous"]:
-        card.append(plate("glass-prev", (controls_x, .79, .125, .135), "previous"))
+        controls.append(plate("glass-prev", (controls_x, .79, .125, .135), "previous"))
     if track["state"] == "playing" and track["can_pause"]:
-        card.append(plate("glass-pause", (controls_x+.15, .763, .166, .184), "pause"))
+        controls.append(plate("glass-pause", (controls_x+.15, .763, .166, .184), "pause"))
     elif track["state"] != "playing" and track["can_play"]:
-        card.append(plate("glass-play", (controls_x+.15, .763, .166, .184), "play"))
+        controls.append(plate("glass-play", (controls_x+.15, .763, .166, .184), "play"))
     if track["can_next"]:
-        card.append(plate("glass-next", (controls_x+.34, .79, .125, .135), "next"))
+        controls.append(plate("glass-next", (controls_x+.34, .79, .125, .135), "next"))
 
     captions = []
-    if lines:
-        index = bisect_right(when, (track["position_us"] or 0) / 1_000_000) - 1
-        current = lines[index] if index >= 0 else ""
-        previous = lines[index-1] if index > 0 else ""
-        following = lines[index+1] if index+1 < len(lines) else ""
+    if lines and args.lyrics_mode != "off":
+        position = (track["position_us"] or 0) / 1_000_000
+        current = bisect_right(when, position) - 1
         font = args.lyrics_font or args.font
-        if any((previous, current, following)):
-            captions.extend((
-                plate("glass-lyrics", (.04, 0, .92, .465)),
-                label(previous, (.11, .053, .78, .085), args.dim, font, "center"),
-                label(current, (.092, .15, .816, .158), args.colour, font, "center"),
-                label(following, (.11, .321, .78, .081), args.dim, font, "center"),
-            ))
-    return [entry for entry in card if entry], [entry for entry in captions if entry]
+        if args.lyrics_mode == "focus":
+            rows = [(max(0, current), (.07, .15, .86, .20))]
+            plate_name, align = "glass-shade", "center"
+        elif args.lyrics_mode == "stack":
+            rows = [(current - 1, (.09, .048, .82, .095)),
+                    (current, (.075, .147, .85, .163)),
+                    (current + 1, (.09, .329, .82, .095))]
+            plate_name, align = "glass-lyrics", "center"
+        else:
+            rows = [(current - 2, (.05, .015, .89, .066)),
+                    (current - 1, (.05, .084, .89, .078)),
+                    (current, (.05, .163, .89, .141)),
+                    (current + 1, (.05, .312, .89, .080)),
+                    (current + 2, (.05, .396, .89, .065))]
+            plate_name, align = "glass-shade", "left"
+        if any(0 <= index < len(lines) and lines[index] for index, _ in rows):
+            captions.append(plate(plate_name, (0, 0, 1, .47)))
+            for index, box in rows:
+                if 0 <= index < len(lines):
+                    active = index == current or (args.lyrics_mode == "focus" and current < 0)
+                    action = f"seek-{index}" if track["can_seek"] else None
+                    captions.append(label(lines[index], box, args.colour if active else args.dim,
+                                          emphasis(font) if active else font, align, action))
+    return ([entry for entry in card if entry], controls, [entry for entry in captions if entry])
 
 
-def player_request(socket, player, command="status"):
-    reply = exchange(socket, "media_player", {"player": player, "action": {"type": command}})
+def desktop_font():
+    root = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    for toolkit in ("gtk-4.0", "gtk-3.0"):
+        settings = configparser.ConfigParser(interpolation=None)
+        try:
+            settings.read(root / toolkit / "settings.ini", encoding="utf-8")
+            if font := settings.get("Settings", "gtk-font-name", fallback="").strip():
+                return font
+        except (OSError, ValueError, configparser.Error):
+            continue
+    return "Sans 22"
+
+
+def emphasis(font):
+    family, _, size = font.rpartition(" ")
+    if size.replace(".", "", 1).isdigit() and family:
+        return f"{family} Bold {size}" if "bold" not in family.casefold() else font
+    return f"{font} Bold"
+
+
+def player_request(socket, player, command="status", offset_us=None):
+    action = {"type": command}
+    if offset_us is not None:
+        action["offset_us"] = offset_us
+    reply = exchange(socket, "media_player", {"player": player, "action": action})
     if command == "status" and isinstance(reply, dict) and "MediaPlayer" in reply:
         return reply["MediaPlayer"]
     if command != "status" and reply == "Ok":
@@ -136,15 +177,16 @@ def player_request(socket, player, command="status"):
     raise ValueError("Unexpected desktop player response. Rebuild the daemon with cargo build --release.")
 
 
-def install_group(command, group, layers):
-    reply = subprocess.run([*command, "--group", group, "--", *layers],
+def install_group(command, group, layers, order, enter):
+    reply = subprocess.run([*command, "--group", group, "--order", str(order),
+                            "--enter-ms", str(enter), "--", *layers],
                            capture_output=True, text=True, timeout=9)
     if reply.returncode:
         reason = reply.stderr.strip().split("\n", 1)[0]
         raise ValueError(f"{reason or 'Cannot update morph group'}. Check the release build or KLDCTL.")
 
 
-def show_player(args, provider, actions):
+def show_player(args, provider, actions, state):
     kldctl = client_binary()
     command = [kldctl, "morph"]
     watch = [kldctl, "morph-watch"]
@@ -154,10 +196,11 @@ def show_player(args, provider, actions):
     if args.output:
         for invocation in (command, watch):
             invocation.extend(("--output", args.output))
-    groups = {args.group: []}
+    groups = {args.group: (20, 240 if args.style == "glass" else 0, [])}
     if args.style == "glass":
-        groups[f"{args.group}-lyrics"] = []
-    player, track, prefix = None, None, ""
+        groups[f"{args.group}-controls"] = (21, 170, [])
+        groups[f"{args.group}-lyrics"] = (22, 260, [])
+    generation, player, track, prefix = None, None, None, ""
     status_error = None
     socket = args.socket or socket_path()
     with subprocess.Popen(watch, stdout=subprocess.PIPE) as watcher, selectors.DefaultSelector() as events:
@@ -166,26 +209,30 @@ def show_player(args, provider, actions):
         try:
             while True:
                 try:
-                    track = player_request(socket, args.player)
+                    track = state.update(player_request(socket, args.player))
                     status_error = None
                 except (OSError, ValueError) as error:
                     if str(error) != status_error:
                         status_error = str(error)
                         print(f"player-morph: {status_error}", file=sys.stderr)
-                next_player = track["player"] if track else None
-                if next_player != player:
-                    player = next_player
+                player = track["player"] if track else None
+                next_generation = track["generation"] if track else None
+                if next_generation != generation:
+                    generation = next_generation
                     prefix = "player-" + secrets.token_hex(4) + "."
                 (when, lines), error = provider.update(track)
                 if error:
                     print(f"player-morph: {error}", file=sys.stderr)
+                if args.lyrics_mode == "off":
+                    when, lines = [], []
                 stacks = glass_layers(args, track, when, lines, prefix) if args.style == "glass" else (
                     retro_layers(args, track, when, lines, prefix),
                 )
                 for group, layers in zip(groups, stacks):
-                    if groups[group] != layers:
-                        install_group(command, group, layers)
-                        groups[group] = layers
+                    order, enter, previous = groups[group]
+                    if previous != layers:
+                        install_group(command, group, layers, order, enter)
+                        groups[group] = order, enter, layers
                 if not events.select(.30 if track and track["state"] == "playing" else .75):
                     continue
                 chunk = os.read(watcher.stdout.fileno(), 4096)
@@ -196,18 +243,26 @@ def show_player(args, provider, actions):
                 *complete, pending = (pending + chunk).split(b"\n")
                 for line in complete:
                     action = json.loads(line)["action"]
-                    if player and action.startswith(prefix) and (action := action[len(prefix):]) in actions:
-                        try:
+                    if not player or not action.startswith(prefix):
+                        continue
+                    action = action[len(prefix):]
+                    try:
+                        if action in actions:
                             player_request(socket, player, action)
-                        except (OSError, ValueError) as error:
-                            print(f"player-morph: {error}", file=sys.stderr)
+                        elif action.startswith("seek-") and (index := action[5:]).isascii() and index.isdecimal():
+                            index = int(index)
+                            if 0 <= index < len(when):
+                                delta = round(when[index] * 1_000_000) - (track["position_us"] or 0)
+                                player_request(socket, player, "seek", delta)
+                    except (OSError, ValueError) as error:
+                        print(f"player-morph: {error}", file=sys.stderr)
         finally:
             if watcher.poll() is None:
                 watcher.terminate()
-            for group, layers in groups.items():
+            for group, (order, _, layers) in groups.items():
                 if layers:
                     try:
-                        install_group(command, group, [])
+                        install_group(command, group, [], order, 0)
                     except (OSError, ValueError, subprocess.SubprocessError):
                         pass
 
@@ -218,23 +273,25 @@ def main():
     cli.add_argument("-o", "--output")
     cli.add_argument("--socket", type=Path)
     cli.add_argument("--style", choices=("glass", "retro"), default="glass")
+    cli.add_argument("--lyrics-mode", choices=("scroll", "focus", "stack", "off"),
+                     default="scroll", help="Use scrolling context, one line, three centered lines, or hide lyrics")
     lyric_source = cli.add_mutually_exclusive_group()
     lyric_source.add_argument("--lyrics", type=Path, help="Timed LRC file for the current track")
     lyric_source.add_argument("--lyrics-dir", type=Path, help="Directory of Artist - Title.lrc or Title.lrc files")
     cli.add_argument("--fetch-lyrics", action="store_true", help="Look up and cache timed lyrics from LRCLIB")
     cli.add_argument("--art", type=Path, help="Override the local album art")
-    cli.add_argument("--font", default="Sans 22")
+    cli.add_argument("--font", default=desktop_font())
     cli.add_argument("--lyrics-font", help="Use a different font for lyrics")
     cli.add_argument("--group", default="player", help="Independent name for the player morphs")
     cli.add_argument("--colour", default="#ffffff")
-    cli.add_argument("--dim", default="#aeb3c2")
+    cli.add_argument("--dim", default="#cedbeb")
     cli.add_argument("--rect", type=rect_arg, default="0.06,0.55,0.33,0.35")
     actions = ("previous", "play-pause", "next", "play", "pause")
     cli.add_argument("action", choices=("show", *actions), default="show", nargs="?")
     args = cli.parse_args()
     if "|" in args.font or "|" in (args.lyrics_font or ""):
         cli.error("The font description cannot contain |")
-    if not 1 <= len(args.group) <= (57 if args.style == "glass" else 64):
+    if not 1 <= len(args.group) <= (55 if args.style == "glass" else 64):
         cli.error("Group name is too long for this player style")
     if args.lyrics and args.fetch_lyrics:
         cli.error("Use --lyrics or --fetch-lyrics, or combine --lyrics-dir with --fetch-lyrics")
@@ -245,8 +302,12 @@ def main():
         if args.action != "show":
             player_request(args.socket or socket_path(), args.player, args.action)
             return 0
-        provider = Lyrics(args.lyrics, args.lyrics_dir, args.fetch_lyrics)
-        show_player(args, provider, actions)
+        if args.lyrics_mode == "off":
+            provider = Lyrics(None, None, False)
+        else:
+            provider = Lyrics(args.lyrics, args.lyrics_dir, args.fetch_lyrics)
+        with tempfile.TemporaryDirectory(prefix="kaleidux-player-") as directory:
+            show_player(args, provider, actions, PlayerState(Path(directory)))
         return 0
     except KeyboardInterrupt:
         return 0

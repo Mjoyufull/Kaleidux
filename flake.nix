@@ -32,6 +32,8 @@
           libGL
           libglvnd
           libxkbcommon
+          cairo
+          pango
           gst_all_1.gstreamer
           gst_all_1.gst-plugins-base
           dav1d
@@ -113,7 +115,7 @@
                 gstreamer gst-plugins-base gst-plugins-good
               ]) else "";
             packagePkgConfigPath =
-              "${pkgs.lib.getDev pkgs.gst_all_1.gstreamer}/lib/pkgconfig:${pkgs.lib.getDev pkgs.gst_all_1.gst-plugins-base}/lib/pkgconfig"
+              "${pkgs.lib.getDev pkgs.gst_all_1.gstreamer}/lib/pkgconfig:${pkgs.lib.getDev pkgs.gst_all_1.gst-plugins-base}/lib/pkgconfig:${pkgs.lib.getDev pkgs.cairo}/lib/pkgconfig:${pkgs.lib.getDev pkgs.pango}/lib/pkgconfig"
               + pkgs.lib.optionalString withVaapi ":${pkgs.lib.getDev pkgs.libva}/lib/pkgconfig"
               + pkgs.lib.optionalString withMpv ":${pkgs.lib.getDev pkgs.mpv}/lib/pkgconfig"
               + pkgs.lib.optionalString withFfmpeg ":${pkgs.lib.getDev pkgs.ffmpeg}/lib/pkgconfig";
@@ -126,8 +128,7 @@
               "--prefix GST_PLUGIN_SYSTEM_PATH_1_0 : \"${packageGstPluginPath}\"";
             packageWebWrapperArgs = pkgs.lib.optionalString withWeb
               ("--set KLD_WEB_PYTHON \"${webPython}/bin/python3\" "
-                + "--prefix GI_TYPELIB_PATH : \"${webTypelibPath}\" "
-                + "--set KLD_PANGO_VIEW \"${pkgs.lib.getBin pkgs.pango}/bin/pango-view\"");
+                + "--prefix GI_TYPELIB_PATH : \"${webTypelibPath}\"");
           in naersk-lib.buildPackage {
           inherit pname;
           version = "0.0.1-kneecap";

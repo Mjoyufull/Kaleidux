@@ -41,5 +41,6 @@ fn kld_vertex(@builtin(vertex_index) index: u32) -> Vertex {
 
 @fragment
 fn kld_fragment(input: Vertex) -> @location(0) vec4<f32> {
-    return layer(input.uv);
+    let c = layer(input.uv);
+    return vec4<f32>(c.rgb, c.a * (1.0 - frame.timing.w));
 }

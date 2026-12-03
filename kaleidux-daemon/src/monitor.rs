@@ -155,8 +155,13 @@ impl SystemMonitor {
                 if let Some(process) = self.sys.process(p) {
                     proc_cpu = process.cpu_usage();
                     proc_mem = process.memory() as f32 / 1024.0 / 1024.0;
-                    if let Some(m) = &self.metrics {
-                        m.record_memory_usage(proc_mem as f64);
+                    if let Some(m) = &self.metrics
+                        && m.detailed_enabled()
+                    {
+                        m.record_memory_usage(
+                            process.memory() as f64 / 1_048_576.0,
+                            rss_breakdown(),
+                        );
                     }
                 }
             }
@@ -207,4 +212,23 @@ impl SystemMonitor {
             }
         }
     }
+}
+
+fn rss_breakdown() -> crate::metrics::RssBreakdown {
+    let mut rss = crate::metrics::RssBreakdown::default();
+    if let Ok(status) = fs::read_to_string("/proc/self/status") {
+        for (key, destination) in [
+            ("RssAnon:", &mut rss.anonymous),
+            ("RssFile:", &mut rss.file),
+            ("RssShmem:", &mut rss.shared),
+            ("VmHWM:", &mut rss.kernel_peak),
+        ] {
+            *destination = status.lines().find_map(|line| {
+                let mut fields = line.strip_prefix(key)?.split_ascii_whitespace();
+                let value = fields.next()?.parse::<u64>().ok()?;
+                (fields.next()? == "kB").then_some(value as f64 / 1024.0)
+            });
+        }
+    }
+    rss
 }

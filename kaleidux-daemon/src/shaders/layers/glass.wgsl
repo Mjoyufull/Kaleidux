@@ -1,4 +1,4 @@
-// Rounded glass with graduated bevels and a soft join under the lyric card.
+// Rounded glass controls and a soft veil behind floating text.
 fn rounded_box(point: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 {
     let q = abs(point) - half_size + radius;
     return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
@@ -32,6 +32,13 @@ fn icon(point: vec2<f32>, radius: f32) -> f32 {
 }
 
 fn layer(uv: vec2<f32>) -> vec4<f32> {
+    if GLASS_ROLE == 6u {
+        let falloff = (uv - vec2<f32>(0.39, 0.48)) * vec2<f32>(1.18, 1.66);
+        let haze = 1.0 - smoothstep(0.18, 0.83, length(falloff));
+        let edges = min(uv, 1.0 - uv);
+        let mask = smoothstep(0.0, 0.11, edges.x) * smoothstep(0.0, 0.24, edges.y);
+        return vec4<f32>(0.006, 0.011, 0.024, haze * mask * 0.44);
+    }
     let viewport = 1.0 / max(vec2<f32>(fwidth(uv.x), fwidth(uv.y)), vec2<f32>(0.00001));
     let half_size = max(viewport * 0.5 - 1.0, vec2<f32>(1.0));
     let p = (uv - 0.5) * viewport;
@@ -54,9 +61,12 @@ fn layer(uv: vec2<f32>) -> vec4<f32> {
     let light = clamp(bevel * (0.18 + 0.27 * upper) + key * 0.28 + rim * (0.25 + 0.28 * upper), 0.0, 1.0);
     let tint = mix(vec3<f32>(0.018, 0.029, 0.055), vec3<f32>(0.066, 0.126, 0.182), upper);
     let glass = mix(tint + bounce * vec3<f32>(0.045, 0.026, 0.069), vec3<f32>(0.75, 0.91, 1.0), light);
-    let alpha = select(0.76, 0.53, button);
+    let alpha = select(0.70, 0.28, button);
     var colour = vec4<f32>(glass, mask * min(0.98, alpha + rim * 0.23));
     if button {
+        let glint = (uv - vec2<f32>(0.28, 0.24)) * vec2<f32>(1.2, 1.8);
+        let lens = exp(-dot(glint, glint) * 17.0);
+        colour = mix(colour, vec4<f32>(0.72, 0.87, 0.98, 0.62 * mask), lens * 0.59);
         let glyph = icon(p, short_edge * 1.85);
         colour = mix(colour, vec4<f32>(0.95, 0.985, 1.0, 1.0), glyph * mask);
     }

@@ -72,8 +72,18 @@ impl PreparedLayers {
         );
         anyhow::ensure!(
             selection.stage == LayerStage::Morph
-                || (selection.group.is_none() && selection.layout.is_none()),
+                || (selection.group.is_none()
+                    && selection.layout.is_none()
+                    && selection.presentation == Default::default()),
             "Groups and automatic layouts apply to morphs"
+        );
+        anyhow::ensure!(
+            selection.presentation.enter_ms <= 1000,
+            "Morph entry animation exceeds one second"
+        );
+        anyhow::ensure!(
+            selection.presentation.order == 0 || selection.group.is_some(),
+            "Morph order requires a named group"
         );
         if let Some(group) = &selection.group {
             anyhow::ensure!(
@@ -244,6 +254,16 @@ fn prepare_layer_in(
     let mut bitmap_fit = None;
     let mut bitmap_align_left = false;
     let mut bitmap_radius = 0.0f32;
+    let weather = matches!(
+        (stage, name),
+        (
+            LayerStage::Morph,
+            "drizzle" | "rain" | "downpour" | "storm" | "snow" | "blizzard" | "fog" | "clouds"
+        ) | (LayerStage::Filter, "rain-glass")
+    );
+    let mut weather_wind = 0.25f32;
+    let mut weather_gust = 0.25f32;
+    let mut weather_load = 0.22f32;
     for option in options.split('|').filter(|option| !option.is_empty()) {
         let (key, value) = option
             .split_once('=')
@@ -259,6 +279,21 @@ fn prepare_layer_in(
                     (0.0..=1.0).contains(&intensity),
                     "Use an intensity between 0 and 1"
                 );
+            }
+            "wind" | "gust" | "load" if weather => {
+                let amount = value
+                    .parse::<f32>()
+                    .context("Weather values must be numbers")?;
+                let limit = if key == "wind" { -1.0 } else { 0.0 };
+                anyhow::ensure!(
+                    (limit..=1.0).contains(&amount),
+                    "Weather {key} must be in {limit}..=1"
+                );
+                match key {
+                    "wind" => weather_wind = amount,
+                    "gust" => weather_gust = amount,
+                    _ => weather_load = amount,
+                }
             }
             "action" | "secondary" | "scroll-up" | "scroll-down" if stage == LayerStage::Morph => {
                 anyhow::ensure!(
@@ -322,6 +357,11 @@ fn prepare_layer_in(
             _ => anyhow::bail!("Unknown layer option {key:?}"),
         }
     }
+    let native_text =
+        stage == LayerStage::Morph && name.starts_with("text=") && font != Some("bitmap");
+    if native_text {
+        bitmap_fit.get_or_insert(1);
+    }
     let bitmap_body = || {
         if bitmap_fit.is_some() || bitmap_radius > 0.0 {
             format!(
@@ -340,10 +380,7 @@ fn prepare_layer_in(
     {
         assets[0] = Some(super::layer_bitmap::read(Path::new(path))?);
         bitmap_body()
-    } else if stage == LayerStage::Morph
-        && let Some(text) = name.strip_prefix("text=")
-        && (font.is_some() || !text.is_ascii() || colour != "#ffffff" || bitmap_fit.is_some())
-    {
+    } else if native_text && let Some(text) = name.strip_prefix("text=") {
         assets[0] = Some(super::layer_bitmap::label(
             text,
             font.unwrap_or("Sans 24"),
@@ -366,6 +403,10 @@ fn prepare_layer_in(
         format!(
             "const CURSOR_STRENGTH: f32 = {intensity:.8};\nconst USE_DEPTH: bool = {};\n{body}",
             assets[0].is_some()
+        )
+    } else if weather {
+        format!(
+            "const WEATHER_WIND: f32 = {weather_wind:.7};\nconst WEATHER_GUST: f32 = {weather_gust:.7};\nconst WEATHER_LOAD: f32 = {weather_load:.7};\n{body}"
         )
     } else {
         body
@@ -574,11 +615,11 @@ fn read_body(stage: LayerStage, name: &str) -> Result<String> {
         (LayerStage::Morph, "audio-orbit") => {
             return Ok(include_str!("../shaders/layers/audio_orbit.wgsl").into());
         }
-        (LayerStage::Morph, "drizzle" | "rain" | "downpour")
+        (LayerStage::Morph, "drizzle" | "rain" | "downpour" | "storm")
         | (LayerStage::Filter, "rain-glass") => {
             let density = match name {
                 "drizzle" => 0.42,
-                "downpour" => 1.0,
+                "downpour" | "storm" => 1.0,
                 _ => 0.74,
             };
             let rain = include_str!("../shaders/layers/rain.wgsl");
@@ -588,7 +629,8 @@ fn read_body(stage: LayerStage, name: &str) -> Result<String> {
                 "return vec4<f32>(rain.colour, rain.alpha);"
             };
             return Ok(format!(
-                "const RAIN_DENSITY: f32 = {density:.4};\n{rain}\nfn layer(uv: vec2<f32>) -> vec4<f32> {{ let rain = rain_at(uv); {output} }}"
+                "const RAIN_DENSITY: f32 = {density:.4};\nconst RAIN_STORM: bool = {};\n{rain}\nfn layer(uv: vec2<f32>) -> vec4<f32> {{ let rain = rain_at(uv); {output} }}",
+                name == "storm",
             ));
         }
         (LayerStage::Morph, "snow" | "blizzard") => {
@@ -609,7 +651,7 @@ fn read_body(stage: LayerStage, name: &str) -> Result<String> {
         (
             LayerStage::Morph,
             "glass-panel" | "glass-lyrics" | "glass-prev" | "glass-play" | "glass-pause"
-            | "glass-next",
+            | "glass-next" | "glass-shade",
         ) => {
             let role = match name {
                 "glass-panel" => 0,
@@ -617,7 +659,8 @@ fn read_body(stage: LayerStage, name: &str) -> Result<String> {
                 "glass-prev" => 2,
                 "glass-play" => 3,
                 "glass-pause" => 4,
-                _ => 5,
+                "glass-next" => 5,
+                _ => 6,
             };
             let glass = include_str!("../shaders/layers/glass.wgsl");
             return Ok(format!("const GLASS_ROLE: u32 = {role}u;\n{glass}"));
@@ -794,6 +837,7 @@ mod tests {
             (LayerStage::Morph, "fog"),
             (LayerStage::Morph, "drizzle"),
             (LayerStage::Morph, "downpour"),
+            (LayerStage::Morph, "storm|wind=-0.6|gust=0.8|load=1"),
             (LayerStage::Morph, "clouds"),
             (LayerStage::Morph, "blizzard"),
             (LayerStage::Morph, "lightning"),
@@ -804,6 +848,7 @@ mod tests {
             (LayerStage::Morph, "glass-play"),
             (LayerStage::Morph, "glass-pause"),
             (LayerStage::Morph, "glass-next"),
+            (LayerStage::Morph, "glass-shade"),
             (LayerStage::Morph, "pulse"),
             (LayerStage::Morph, "text=Kaleidux"),
         ] {

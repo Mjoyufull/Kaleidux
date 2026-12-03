@@ -63,7 +63,7 @@ pub struct PerformanceMetrics {
     startup_metrics: Arc<parking_lot::Mutex<StartupMetrics>>,
 
     // Memory usage over time
-    memory_samples: Arc<parking_lot::Mutex<VecDeque<(std::time::Instant, f64)>>>, // (timestamp, MB)
+    memory_samples: Arc<parking_lot::Mutex<system::MemoryHistory>>,
 
     // GPU utilization over time
     gpu_util_samples: Arc<parking_lot::Mutex<VecDeque<(std::time::Instant, f64)>>>, // (timestamp, %)
@@ -200,7 +200,7 @@ impl PerformanceMetrics {
                 time_to_first_frame: None,
                 time_to_full_init: None,
             })),
-            memory_samples: Arc::new(parking_lot::Mutex::new(VecDeque::with_capacity(100))),
+            memory_samples: Arc::new(parking_lot::Mutex::new(system::MemoryHistory::default())),
             gpu_util_samples: Arc::new(parking_lot::Mutex::new(VecDeque::with_capacity(100))),
             error_count: Arc::new(AtomicU64::new(0)),
             error_samples: Arc::new(parking_lot::Mutex::new(VecDeque::with_capacity(100))),
@@ -300,6 +300,7 @@ mod baseline;
 mod diagnostics;
 mod summary;
 mod system;
+pub(crate) use system::RssBreakdown;
 mod timing;
 
 #[cfg(test)]

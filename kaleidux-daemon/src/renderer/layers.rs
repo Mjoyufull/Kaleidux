@@ -21,7 +21,7 @@ pub(super) struct Layers {
     wallpaper: Option<LayerPipelines>,
     filters: LayerSlot,
     morphs: LayerSlot,
-    morph_groups: BTreeMap<String, LayerPipelines>,
+    morph_groups: BTreeMap<(i16, String), LayerPipelines>,
     rule_path: Option<PathBuf>,
     rule_ticket: u64,
     filter_targets: Option<FilterTargets>,
@@ -225,14 +225,16 @@ impl Layers {
             .into_iter()
             .chain(self.morph_groups.values_mut())
         {
-            morphs.write_frame(
-                ctx,
-                layer_frame(size, morphs, animation_time, progress, signals),
-            );
+            let hidden = morphs.entry_hidden(now, self.paused_at.is_some());
+            let mut frame = layer_frame(size, morphs, animation_time, progress, signals);
+            frame.timing[3] = hidden;
+            morphs.write_frame(ctx, frame);
             for (index, pipeline) in morphs.pipelines.iter().enumerate() {
                 pass.set_viewport(0.0, 0.0, size[0] as f32, size[1] as f32, 0.0, 1.0);
                 pass.set_scissor_rect(0, 0, size[0], size[1]);
-                if let Some(rect) = morphs.rectangles[index] {
+                if let Some(mut rect) = morphs.rectangles[index] {
+                    let drop = (rect[3] * 0.7).clamp(0.013, 0.036);
+                    rect[1] = (rect[1] + hidden * drop).min(1.0 - rect[3]);
                     set_rectangle(&mut pass, size, rect);
                 } else if morphs.names[index] == "heart" {
                     scissor_heart(&mut pass, size, [0.91, 0.88]);
@@ -500,15 +502,25 @@ impl super::Renderer {
         next: Option<LayerPipelines>,
         rule: bool,
         group: Option<&str>,
+        presentation: kaleidux_common::MorphPresentation,
     ) {
         if next.is_some() {
             self.retain_native_frame_for_layers();
         }
+        let mut next = next;
+        if stage == LayerStage::Morph
+            && let Some(stack) = &mut next
+        {
+            stack.start_entry(presentation.enter_ms);
+        }
         if let Some(group) = group {
+            self.layers
+                .morph_groups
+                .retain(|(_, name), _| name != group);
             if let Some(stack) = next {
-                self.layers.morph_groups.insert(group.to_owned(), stack);
-            } else {
-                self.layers.morph_groups.remove(group);
+                self.layers
+                    .morph_groups
+                    .insert((presentation.order, group.to_owned()), stack);
             }
         } else {
             self.layers.replace(stage, next, rule);
@@ -544,7 +556,7 @@ impl super::Renderer {
         let (count, bytes) = layers
             .morph_groups
             .iter()
-            .filter(|(name, _)| Some(name.as_str()) != group)
+            .filter(|((_, name), _)| Some(name.as_str()) != group)
             .map(|(_, stack)| stack)
             .chain(group.map(|_| next))
             .fold((base_count, base_bytes), |(count, bytes), stack| {
@@ -661,10 +673,11 @@ impl super::Renderer {
                 .layers
                 .morph_groups
                 .iter()
-                .map(|(name, stack)| MorphGroup {
+                .map(|((order, name), stack)| MorphGroup {
                     name: name.clone(),
                     layers: stack.names.clone(),
                     fps: stack.fps,
+                    order: *order,
                 })
                 .collect(),
             filter_fps,

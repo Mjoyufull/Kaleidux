@@ -3,6 +3,8 @@
 use super::WgpuContext;
 use super::layer_source::{HEART, PreparedLayers, assemble};
 use kaleidux_common::LayerStage;
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(super) const FILTER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -20,11 +22,12 @@ pub(super) struct LayerFrame {
 
 pub(crate) struct LayerPipelines {
     pub(crate) names: Vec<String>,
-    pub(super) asset_bytes: usize,
-    pub(super) fps: u16,
+    pub(crate) asset_bytes: usize,
+    pub(crate) fps: u16,
     pub(super) start: Instant,
-    pub(super) pipelines: Vec<wgpu::RenderPipeline>,
-    pub(super) wallpaper_intermediate: Vec<wgpu::RenderPipeline>,
+    enter: Option<Duration>,
+    pub(super) pipelines: Vec<Arc<wgpu::RenderPipeline>>,
+    pub(super) wallpaper_intermediate: Vec<Arc<wgpu::RenderPipeline>>,
     pub(crate) source: Option<String>,
     layout: wgpu::BindGroupLayout,
     uniform: wgpu::Buffer,
@@ -94,6 +97,7 @@ impl LayerPipelines {
                 bind_group_layouts: &[&layout],
                 push_constant_ranges: &[],
             });
+        let mut compiled = HashMap::new();
         let pipelines = prepared
             .shaders
             .iter()
@@ -104,7 +108,13 @@ impl LayerPipelines {
                 } else {
                     format
                 };
-                pipeline(ctx, &pipeline_layout, target, layer, filter)
+                Arc::clone(
+                    compiled
+                        .entry((target, layer.fragment_only, layer.source.as_str()))
+                        .or_insert_with(|| {
+                            Arc::new(pipeline(ctx, &pipeline_layout, target, layer, filter))
+                        }),
+                )
             })
             .collect();
         let morph_bindings = if filter {
@@ -150,16 +160,17 @@ impl LayerPipelines {
                 })
                 .collect()
         };
-        let wallpaper_intermediate =
-            if prepared.stage == LayerStage::Wallpaper && format != FILTER_FORMAT {
-                prepared
-                    .shaders
-                    .iter()
-                    .map(|layer| pipeline(ctx, &pipeline_layout, FILTER_FORMAT, layer, false))
-                    .collect()
-            } else {
-                Vec::new()
-            };
+        let wallpaper_intermediate = if prepared.stage == LayerStage::Wallpaper
+            && format != FILTER_FORMAT
+        {
+            prepared
+                .shaders
+                .iter()
+                .map(|layer| Arc::new(pipeline(ctx, &pipeline_layout, FILTER_FORMAT, layer, false)))
+                .collect()
+        } else {
+            Vec::new()
+        };
         Self {
             asset_bytes: prepared
                 .shaders
@@ -180,6 +191,7 @@ impl LayerPipelines {
             },
             fps: prepared.fps,
             start: Instant::now(),
+            enter: None,
             pipelines,
             wallpaper_intermediate,
             source: prepared.source.clone(),
@@ -255,6 +267,9 @@ impl LayerPipelines {
     }
 
     pub(super) fn frame_interval(&self) -> Option<Duration> {
+        if self.enter.is_some() && self.fps == 0 {
+            return Some(Duration::from_millis(16));
+        }
         match self.fps {
             0 => None,
             kaleidux_common::LAYER_FPS_UNLIMITED => Some(Duration::ZERO),
@@ -262,12 +277,34 @@ impl LayerPipelines {
         }
     }
 
+    pub(super) fn start_entry(&mut self, enter_ms: u16) {
+        self.start = Instant::now();
+        self.enter = (enter_ms != 0).then(|| Duration::from_millis(u64::from(enter_ms)));
+    }
+
+    pub(super) fn entry_hidden(&mut self, now: Instant, paused: bool) -> f32 {
+        let Some(duration) = self.enter else {
+            return 0.0;
+        };
+        let elapsed = now.saturating_duration_since(self.start);
+        if paused || elapsed >= duration {
+            self.enter = None;
+            return 0.0;
+        }
+        let left = 1.0 - elapsed.as_secs_f32() / duration.as_secs_f32();
+        0.72 * left * left * left
+    }
+
     pub(super) fn write_frame(&mut self, ctx: &WgpuContext, mut frame: LayerFrame) {
         if self.fps != 0 {
             let delta = self
                 .last_frame
                 .map_or(0.0, |last| (frame.seconds - last.seconds).max(0.0));
-            frame.timing = [delta, self.frame_number as f32, f32::from(self.fps), 0.0];
+            frame.timing[..3].copy_from_slice(&[
+                delta,
+                self.frame_number as f32,
+                f32::from(self.fps),
+            ]);
             self.frame_number = self.frame_number.wrapping_add(1);
         }
         if self.last_frame != Some(frame) {

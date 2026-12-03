@@ -1,5 +1,40 @@
 use super::{MonitorStageTimings, PerformanceMetrics};
-use std::time::Duration;
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RssBreakdown {
+    pub(crate) anonymous: Option<f64>,
+    pub(crate) file: Option<f64>,
+    pub(crate) shared: Option<f64>,
+    pub(crate) kernel_peak: Option<f64>,
+}
+
+#[derive(Clone, Copy)]
+struct MemorySample {
+    time: Instant,
+    rss: f64,
+    breakdown: RssBreakdown,
+}
+
+#[derive(Default)]
+pub(super) struct MemoryHistory {
+    first: Option<MemorySample>,
+    peak: f64,
+    recent: VecDeque<MemorySample>,
+}
+
+fn change(current: MemorySample, previous: MemorySample) -> String {
+    format!(
+        "{:+.2}MiB/{:.1}s",
+        current.rss - previous.rss,
+        current.time.duration_since(previous.time).as_secs_f64()
+    )
+}
+
+fn amount(value: Option<f64>) -> String {
+    value.map_or_else(|| "N/A".to_owned(), |value| format!("{value:.2}MiB"))
+}
 
 impl PerformanceMetrics {
     pub fn record_gpu_utilization(&self, percent: f64) {
@@ -22,14 +57,24 @@ impl PerformanceMetrics {
         Some(sum / samples.len() as f64)
     }
 
-    pub fn record_memory_usage(&self, mb: f64) {
+    pub(crate) fn record_memory_usage(&self, mb: f64, breakdown: RssBreakdown) {
         if !self.detailed_enabled() {
             return;
         }
+        let sample = MemorySample {
+            time: Instant::now(),
+            rss: mb,
+            breakdown,
+        };
         let mut samples = self.memory_samples.lock();
-        samples.push_back((std::time::Instant::now(), mb));
-        if samples.len() > 100 {
-            samples.pop_front();
+        samples.first.get_or_insert(sample);
+        samples.peak = samples
+            .peak
+            .max(mb)
+            .max(breakdown.kernel_peak.unwrap_or(0.0));
+        samples.recent.push_back(sample);
+        if samples.recent.len() > 8 {
+            samples.recent.pop_front();
         }
     }
 
@@ -75,34 +120,29 @@ impl PerformanceMetrics {
         )
     }
 
-    pub fn get_memory_growth_rate(&self) -> Option<f64> {
+    pub fn get_memory_info(&self) -> String {
         let samples = self.memory_samples.lock();
-        if samples.len() < 2 {
-            return None;
-        }
-        if let (Some(first), Some(last)) = (samples.front(), samples.back()) {
-            let growth = last.1 - first.1;
-            let duration_secs = last.0.duration_since(first.0).as_secs_f64();
-            if duration_secs > 0.0 {
-                Some(growth / duration_secs) // MB per second
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    }
-
-    pub fn get_current_memory(&self) -> Option<f64> {
-        self.memory_samples.lock().back().map(|(_, mb)| *mb)
-    }
-
-    pub fn get_peak_memory(&self) -> Option<f64> {
-        self.memory_samples
-            .lock()
+        let (Some(first), Some(&now)) = (samples.first, samples.recent.back()) else {
+            return "current=N/A peak=N/A".to_owned();
+        };
+        let previous = samples.recent.iter().rev().nth(1).copied().unwrap_or(now);
+        let minute = samples
+            .recent
             .iter()
-            .filter_map(|(_, mb)| if mb.is_finite() { Some(*mb) } else { None })
-            .max_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+            .copied()
+            .find(|sample| now.time.duration_since(sample.time) <= Duration::from_secs(65))
+            .unwrap_or(now);
+        format!(
+            "current={} peak={} since_first={} last_sample={} recent={} anon={} file={} shmem={}",
+            amount(Some(now.rss)),
+            amount(Some(samples.peak)),
+            change(now, first),
+            change(now, previous),
+            change(now, minute),
+            amount(now.breakdown.anonymous),
+            amount(now.breakdown.file),
+            amount(now.breakdown.shared)
+        )
     }
 
     pub fn record_startup_start(&self) {

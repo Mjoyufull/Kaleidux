@@ -73,6 +73,7 @@ pub(crate) async fn prepare_command(request: Request) -> anyhow::Result<Prepared
                 fps: kaleidux_common::LAYER_FPS_UNLIMITED,
                 group: None,
                 layout: None,
+                presentation: Default::default(),
             })
         }
         request => request,

@@ -61,8 +61,14 @@ def find_local(directory, title, artists):
 def track_key(track):
     if not track:
         return None
-    return (track["title"] or "", tuple(track["artists"]), track["album"] or "",
-            round((track["duration_us"] or 0) / 1_000_000))
+    title = (track["title"] or "").strip()
+    artists = tuple(track["artists"])
+    # Browser MPRIS titles often include the channel artist and a video suffix.
+    title = re.sub(r"\s*[\[(](?:official\s+)?(?:music video|lyric video|lyrics|audio|visuali[sz]er|video)[\])]$",
+                   "", title, flags=re.IGNORECASE)
+    if artists and (leader := artists[0] + " - ") and title.casefold().startswith(leader.casefold()):
+        title = title[len(leader):]
+    return (title, artists, track["album"] or "", round((track["duration_us"] or 0) / 1_000_000))
 
 
 def query(path, options):
@@ -154,6 +160,7 @@ class Lyrics:
         self.fixed = read_lrc(file) if file else None
         self.workers = ThreadPoolExecutor(max_workers=1) if fetch else None
         self.current = None
+        self.identity = None
         self.lines = EMPTY
         self.pending = None
         self.recent = {}
@@ -166,26 +173,33 @@ class Lyrics:
         if self.fixed is not None:
             return self.fixed, None
         key = track_key(track)
+        identity = track["generation"] if track else None
+        if identity != self.identity:
+            self.identity = identity
+            self.lines = EMPTY
         if key != self.current:
             self.current = key
-            self.lines = self.recent.get(key, EMPTY)
             if key and not self.lines[0]:
-                self.lines = find_local(self.directory, key[0], key[1])
+                self.lines = self.recent.get(key, EMPTY)
+                if not self.lines[0]:
+                    self.lines = find_local(self.directory, track["title"], key[1])
+                if not self.lines[0] and track["title"] != key[0]:
+                    self.lines = find_local(self.directory, key[0], key[1])
         error = None
-        if self.pending and self.pending[1].done():
-            done, future = self.pending
+        if self.pending and self.pending[2].done():
+            done, started_for, future = self.pending
             self.pending = None
             try:
                 result = future.result()
             except (OSError, ValueError) as exc:
                 result = EMPTY
-                if done == key:
+                if started_for == identity:
                     error = str(exc)
             self.recent[done] = result
             if len(self.recent) > 48:
                 self.recent.pop(next(iter(self.recent)))
-            if done == key and not self.lines[0]:
+            if started_for == identity and not self.lines[0]:
                 self.lines = result
         if self.workers and not self.pending and key and key not in self.recent and not self.lines[0]:
-            self.pending = key, self.workers.submit(cached_lookup, key)
+            self.pending = key, identity, self.workers.submit(cached_lookup, key)
         return self.lines, error

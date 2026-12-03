@@ -21,7 +21,8 @@ use transition_defaults::*;
 
 pub use layers::{
     LAYER_FPS_UNLIMITED, LayerInputs, LayerSelection, LayerStage, MAX_LAYERS_PER_STAGE,
-    MAX_MORPHS_PER_OUTPUT, MorphEvent, MorphGesture, MorphGroup, MorphLayout, OutputLayers,
+    MAX_MORPHS_PER_OUTPUT, MorphEvent, MorphGesture, MorphGroup, MorphLayout, MorphPresentation,
+    OutputLayers,
 };
 pub use media_player::{MediaPlayerAction, MediaPlayerRequest, MediaPlayerStatus, PlaybackState};
 pub use protocol::{

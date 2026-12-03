@@ -29,6 +29,7 @@ pub(crate) async fn handle_command(
                     &mut ctx,
                     command.layer_rule_ticket,
                     selection.group.as_deref(),
+                    selection.presentation,
                 )
                 .map(|()| Response::Ok)
                 .unwrap_or_else(|error| Response::Error(format!("{error:#}")));

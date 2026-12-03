@@ -57,6 +57,9 @@ gstreamer-video = { workspace = true }
 gstreamer-app = { workspace = true }
 gstreamer-allocators = { workspace = true }
 glib = { workspace = true }
+cairo-rs = "0.20"
+pango = "0.20"
+pangocairo = "0.20"
 gio = { version = "0.20", optional = true }
 ash = { workspace = true }
 naga = { workspace = true }

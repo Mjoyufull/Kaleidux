@@ -33,6 +33,24 @@ pub struct LayerSelection {
     pub group: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<MorphLayout>,
+    #[serde(default, skip_serializing_if = "MorphPresentation::is_default")]
+    pub presentation: MorphPresentation,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct MorphPresentation {
+    /// Paint smaller orders behind larger orders. Ties use group name.
+    #[serde(default)]
+    pub order: i16,
+    /// Animate a newly installed stack in over this many milliseconds.
+    #[serde(default)]
+    pub enter_ms: u16,
+}
+
+impl MorphPresentation {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -48,6 +66,8 @@ pub struct MorphGroup {
     pub name: String,
     pub layers: Vec<String>,
     pub fps: u16,
+    #[serde(default)]
+    pub order: i16,
 }
 
 /// Active ordered layers on an output.

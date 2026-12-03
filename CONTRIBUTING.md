@@ -57,6 +57,7 @@ Kaleidux is written in Rust. You will need:
   ```
 - **Cargo** (comes with Rust)
 - **Git**
+- **Pango and Cairo development headers** (`libpango1.0-dev` and `libcairo2-dev` on Debian and Ubuntu).
 
 ### Optional Dependencies
 

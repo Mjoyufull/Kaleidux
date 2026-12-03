@@ -5,13 +5,12 @@ stack, then composites morphs on top. Shaders sample the previous pass.
 Morphs add colour and alpha and can also draw with the wallpaper cleared.
 
 ```sh
-kldctl shader mono crt
-kldctl morph 'text=Kaleidux|font=Sans Bold 28|rect=0.03,0.03,0.25,0.07' heart
-kldctl morph 'image=/home/me/art.png|rect=0.05,0.7,0.14,0.25' -o DP-1
-kldctl layers -o all
-kldctl clear
-kldctl shader -o DP-1
-kldctl morph -o all
+./target/release/kldctl shader mono crt
+./target/release/kldctl morph 'text=Kaleidux|font=Sans Bold 28|rect=0.03,0.03,0.25,0.07' heart
+./target/release/kldctl layers -o all
+./target/release/kldctl clear
+./target/release/kldctl shader
+./target/release/kldctl morph
 ```
 
 Commands target the main output by default. Shaders can hold up to eight
@@ -29,13 +28,16 @@ Use `love-heart`, `love-heart-position` and `love-heart-animate-on-show` in
 
 Use `rect=x,y,width,height` to place a morph in normalized output
 coordinates. Shader morphs receive local UVs. Use `font=` for a Pango system
-font description and `colour=#RRGGBB` for text colour. System fonts and
-Unicode text use `pango-view`. Simple ASCII labels can use the built-in VGA
-bitmap from [font8x8](https://github.com/dhepper/font8x8).
+font description and `colour=#RRGGBB` for text colour. Pango shapes text using
+installed fonts and fallbacks, and Cairo rasterizes the glyphs in the daemon.
+`font=bitmap` selects the classic ASCII look from [font8x8](https://github.com/dhepper/font8x8).
 
-Use `--group NAME` to update a widget independently. Groups draw in
-alphabetical order above the default stack. Run `kldctl morph --group NAME`
-to clear one group. A layout arranges the supplied layers in order. Explicit
+Use `--group NAME` to update a widget independently. Named groups draw
+above the unnamed stack. Higher `--order` values draw in front, with ties
+sorted by group name. Use `--enter-ms` for a short slide on positioned
+layers, with a fade for built-ins and WGSL. A passive group returns to event-driven redraws when
+the animation ends. Omit the layers to clear one group. A layout arranges
+the supplied layers in order. Explicit
 `rect=` values override their cells. Layouts accept `row`, `column` or
 `grid:COLUMNS`, with optional normalized `--bounds` and `--gap`.
 
@@ -47,14 +49,16 @@ matching morph. A press and release must land inside the same button.
 as JSON lines.
 
 ```sh
-kldctl morph --group controls --layout row --bounds 0.05,0.8,0.3,0.07 \
+./target/release/kldctl morph --group controls --order 10 --enter-ms 220 \
+    --layout row --bounds 0.05,0.8,0.3,0.07 \
     'text=Previous|action=previous' 'text=Next|action=next|secondary=menu'
-kldctl morph-watch -o DP-1
+./target/release/kldctl morph-watch
 ```
 
 `morph_group(json)` in Rhai accepts a layer selection with `stage` set to
 `"morph"`, a `group` name and the `layers` array. Its optional `layout` has
 `columns`, `bounds` and `gap`. Zero columns uses a row and one uses a column.
+Its optional `presentation` has `order` and `enter_ms`.
 Use the existing `on_morph_action(action, output, x, y)` hook or
 `morph-watch` to act on your bindings.
 
@@ -224,17 +228,27 @@ properties. `kldctl react` sends the same pointer and audio data used by
 shaders. The audio bridge supplies 128 values by repeating the 64 bands
 for each channel.
 
-The player uses a glass card with fitted album art, beveled controls and a
-separate caption card that highlights the current line. Use `--style retro`
-for the original layout. The buttons control the desktop player shown in
-the card. Adjust `--group`, `--rect`, `--font`, `--lyrics-font`, `--colour`,
-`--dim` and `--art` to fit your desktop.
+The glass player has floating text, fitted cover art, and glass transport
+controls. Track details, controls, and lyrics animate independently. Use
+`--style retro` for the original layout. The glass lyrics have three views.
+
+- `--lyrics-mode scroll` shows the active line and nearby lines with a left
+  alignment and an eased upward motion. This is the default.
+- `--lyrics-mode focus` shows one centered line.
+- `--lyrics-mode stack` centers the previous, current, and next lines.
+
+Click a visible lyric in the glass player to seek. Use
+`--lyrics-mode off` to hide lyrics. Text uses the font set in GTK 4 or GTK 3 settings.
+`--font` and `--lyrics-font` override it. Use `--group`, `--rect`,
+`--colour`, `--dim` and `--art` to customize the player.
 
 ```sh
 ./target/release/kldctl player
 ./target/release/kldctl player play-pause
 ./target/release/kldctl player seek -10
-python3 examples/player-morph.py --fetch-lyrics --lyrics-font 'Sans 24'
+python3 examples/player-morph.py --fetch-lyrics --lyrics-mode scroll
+python3 examples/player-morph.py --fetch-lyrics --lyrics-mode focus --lyrics-font 'Sans 24'
+python3 examples/player-morph.py --fetch-lyrics --lyrics-mode stack
 python3 examples/player-morph.py --style retro
 ```
 
@@ -249,7 +263,8 @@ under `$XDG_CACHE_HOME/kaleidux/lyrics` or `~/.cache/kaleidux/lyrics`. Use
 `kldctl player` prints JSON with track info, position, duration, artwork
 references and supported controls, or `null` when no player matches. It
 prefers playing players, then paused players. Use `--player` to choose
-one. The example shows local artwork. Desktop mpv appears when it exports
+one. The example preserves local artwork and timed lyrics through metadata
+gaps on the same track. Desktop mpv appears when it exports
 an MPRIS service through a plugin. [mpv-mpris](https://github.com/hoyon/mpv-mpris)
 
 Text morphs accept `fit=contain` and `align=left` or `align=center` to
@@ -258,16 +273,18 @@ corner `radius=0..0.5` relative to their shorter edge.
 
 ## Weather effects
 
-Rain has wind-driven layers at different depths and slower beads and
-runoff close to the screen. Weather profiles include drizzle, downpour,
-clouds, drifting fog, snow, blizzards and branching lightning. The
-`rain-glass` shader also bends the wallpaper through the drops. The weather
-helper uses a named morph group so it can sit above an existing shader stack.
+Rain includes wind-driven streaks, beads, splashes, and runoff with trails.
+Thunderstorms darken the wallpaper and use heavier rain and branching
+lightning. Snow and blizzards have separate flake depths, gusts, and a
+build-up along the bottom. The `rain-glass` shader refracts the wallpaper
+through the water. Weather has its own group with order `-100`, behind
+the player and other default-order groups.
 
 ```sh
 python3 examples/weather-morph.py rain
 python3 examples/weather-morph.py thunderstorm
-./target/release/kldctl morph --group weather blizzard --fps 30
+python3 examples/weather-morph.py clouds
+./target/release/kldctl morph --group weather --order -100 --fps 30 'blizzard|wind=-0.6|gust=0.8|load=0.7'
 python3 examples/weather-morph.py clear
 ./target/release/kldctl shader rain-glass --fps 30
 ./target/release/kldctl shader
@@ -276,9 +293,13 @@ python3 examples/weather-morph.py --location 51.5 -0.12
 
 `--mapping` takes a TOML file with a `[conditions]` table. Each condition
 maps to an array of ordered morphs. For example `rain = ["rain", "fog"]`.
-`--location` polls [Open-Meteo](https://open-meteo.com/en/docs) every 30
-minutes. Use `--source URL` for your own server with the same response
-format. The weather process keeps the last successful effect when the
+`--location` polls every 30 minutes. The helper maps wind speed and direction
+to `wind` (-1 to 1), gusts to `gust` (0 to 1), and current and recent
+precipitation to `load` (0 to 1). Fog and clouds use humidity for `load`.
+`--source URL` accepts the same response, with only `current.weather_code`
+required. Add values to a layer string to override them. [Open-Meteo API](https://open-meteo.com/en/docs)
+
+The weather process keeps the last successful effect when the
 forecast is unavailable. Ctrl+C clears the live effect it applied. Use
 `--keep` to leave it up or `--once` to apply a single update.
 

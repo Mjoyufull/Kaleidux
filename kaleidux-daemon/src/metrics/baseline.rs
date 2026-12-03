@@ -43,22 +43,6 @@ impl PerformanceMetrics {
         }
     }
 
-    pub fn get_memory_info(&self) -> String {
-        let current = self
-            .get_current_memory()
-            .map(|m| format!("{:.1}MB", m))
-            .unwrap_or_else(|| "N/A".to_string());
-        let peak = self
-            .get_peak_memory()
-            .map(|m| format!("{:.1}MB", m))
-            .unwrap_or_else(|| "N/A".to_string());
-        let growth = self
-            .get_memory_growth_rate()
-            .map(|r| format!("{:.2}MB/s", r))
-            .unwrap_or_else(|| "N/A".to_string());
-        format!("current={} peak={} growth={}", current, peak, growth)
-    }
-
     pub fn get_uptime(&self) -> std::time::Duration {
         self.start_time.elapsed()
     }

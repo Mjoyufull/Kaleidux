@@ -54,6 +54,7 @@ impl MainLoopContext {
                 fps: kaleidux_common::LAYER_FPS_UNLIMITED,
                 group: None,
                 layout: None,
+                presentation: Default::default(),
             });
             let matched = [LayerStage::Filter, LayerStage::Morph]
                 .into_iter()
@@ -97,6 +98,7 @@ fn find_rule(
         fps: rule.fps,
         group: None,
         layout: None,
+        presentation: Default::default(),
     })
 }
 

@@ -327,6 +327,7 @@ fn register_layer_commands(engine: &mut Engine, commands: &ScriptCommands) {
                 },
                 group: None,
                 layout: None,
+                presentation: Default::default(),
             }))
         });
     }
