@@ -101,8 +101,14 @@ impl super::Renderer {
         }
 
         if self.layers.requires_composition() {
-            self.layers
-                .render(&self.ctx, &mut encoder, &view, size, render_start, 1.0);
+            self.layers.render(
+                &self.ctx,
+                &mut encoder,
+                &view,
+                size,
+                render_start,
+                Default::default(),
+            );
         }
         self.submit_surface_frame(encoder, capture, &output.texture);
         if self.layer_uses_display_clock()

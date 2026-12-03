@@ -138,7 +138,9 @@ impl SmartQueue {
                             let bl = super::BlacklistIdentity::new(&bl);
                             cp.into_iter()
                                 .filter(|p| {
-                                    (p.exists() || crate::media_source::MediaSource::is_virtual(p))
+                                    !crate::runtime::layer_rules::is_depth_sidecar(p)
+                                        && (p.exists()
+                                            || crate::media_source::MediaSource::is_virtual(p))
                                         && !bl.contains(p)
                                         && (ContentType::Video.supported()
                                             || Self::get_content_type(p).is_some())

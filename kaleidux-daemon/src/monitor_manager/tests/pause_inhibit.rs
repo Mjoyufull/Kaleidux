@@ -46,6 +46,7 @@ fn make_test_manager() -> MonitorManager {
         cache,
         metrics: None,
         preview_active: false,
+        battery_paused: false,
         manual_paused: false,
         pause_reasons: std::collections::BTreeSet::new(),
         power_suspended: false,

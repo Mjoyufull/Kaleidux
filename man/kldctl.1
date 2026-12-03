@@ -62,16 +62,26 @@ Print one JSON line per morph action, including its gesture and local position.
 .TP
 .B player [--player NAME] [ACTION]
 Read desktop media player status, track metadata, position and artwork as JSON.
-Actions include play, pause, play-pause, stop, next, previous and seek SECONDS.
+Actions include play, pause, play-pause, stop, next, previous, seek SECONDS,
+seek-to SECONDS, shuffle on|off and repeat off|track|playlist.
 Seek is relative and accepts negative seconds.
 .TP
 .B layers [-o OUTPUT]
 Report the active stacks and animation rates.
 .TP
-.B react JSON [-o OUTPUT]
+.B react JSON [--group NAME] [-o OUTPUT]
 Send pointer coordinates, audio bands, date and user data to the shader inputs.
 .TP
-.B workshop ITEM [-o OUTPUT]
+.B widget FILE [--var NAME=VALUE] [--clear] [-o OUTPUT]
+Install an anchored morph recipe or clear its group.
+.TP
+.B power
+Report the system power source and battery charge as JSON.
+.TP
+.B web [JSON] [--volume PERCENT] [-o OUTPUT]
+Read or update an active HTML wallpaper's property overrides and volume.
+.TP
+.B workshop ITEM [--property NAME=JSON] [-o OUTPUT]
 Set a supported Wallpaper Engine project from a local path or Steam Workshop ID.
 .TP
 .B img PATH [-o OUTPUT]

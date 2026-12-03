@@ -120,7 +120,9 @@ impl SmartQueue {
                     if !path.starts_with(&self.root_path) {
                         continue;
                     }
-                    let content_type = if self.stats.blacklist.contains(&path) {
+                    let content_type = if crate::runtime::layer_rules::is_depth_sidecar(&path)
+                        || self.stats.blacklist.contains(&path)
+                    {
                         None
                     } else {
                         Self::get_content_type(&path)
@@ -190,7 +192,9 @@ impl SmartQueue {
                     if !path.starts_with(&self.root_path) {
                         continue;
                     }
-                    let content_type = if self.stats.blacklist.contains(&path) {
+                    let content_type = if crate::runtime::layer_rules::is_depth_sidecar(&path)
+                        || self.stats.blacklist.contains(&path)
+                    {
                         None
                     } else {
                         Self::get_content_type(&path)

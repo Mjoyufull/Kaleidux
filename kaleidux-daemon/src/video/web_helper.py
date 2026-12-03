@@ -14,8 +14,8 @@ from gi.repository import GdkPixbuf, GLib, Gtk, WebKit2
 
 
 def main():
-    path, width, height, fps, bridge = sys.argv[1:]
-    width, height, fps = int(width), int(height), int(fps)
+    path, width, height, fps, volume, bridge = sys.argv[1:]
+    width, height, fps, volume = map(int, (width, height, fps, volume))
     window = Gtk.OffscreenWindow()
     window.set_default_size(width, height)
     view = WebKit2.WebView.new_with_context(WebKit2.WebContext.new_ephemeral())
@@ -27,6 +27,8 @@ def main():
     settings = view.get_settings()
     settings.set_hardware_acceleration_policy(WebKit2.HardwareAccelerationPolicy.NEVER)
     settings.set_enable_write_console_messages_to_stdout(False)
+    settings.set_media_playback_requires_user_gesture(False)
+    settings.set_javascript_can_open_windows_automatically(False)
     window.add(view)
     window.show_all()
 
@@ -34,6 +36,7 @@ def main():
     requested = False
     dirty = True
     pending = b""
+    paused = True
 
     def damaged(*_):
         nonlocal dirty
@@ -72,10 +75,12 @@ def main():
         view.evaluate_javascript(js, -1, None, None, None, None, None)
 
     def dispatch_request(message):
-        nonlocal requested
+        nonlocal dirty, requested, paused, volume
         if message in (b"P", b"C"):
+            paused = message == b"P"
+            view.set_is_muted(paused or volume == 0)
             if loaded:
-                send_to_page("pause", message == b"P")
+                send_to_page("pause", paused)
             return
         requested = True
         if not loaded:
@@ -83,7 +88,12 @@ def main():
         if message == b"R":
             GLib.timeout_add(8, capture)
         else:
-            send_to_page("input", json.loads(message))
+            values = json.loads(message)
+            if "volume" in values:
+                volume = values["volume"]
+                view.set_is_muted(paused or volume == 0)
+            send_to_page("input", values)
+            dirty = True
             GLib.timeout_add(8, capture)
 
     def request(_fd, condition):
@@ -93,7 +103,7 @@ def main():
             Gtk.main_quit()
             return False
         *lines, pending = (pending + chunk).split(b"\n")
-        if len(pending) > 4096:
+        if len(pending) > 8192:
             Gtk.main_quit()
             return False
         for line in lines:
@@ -104,7 +114,8 @@ def main():
         nonlocal loaded
         if event == WebKit2.LoadEvent.FINISHED:
             loaded = True
-            send_to_page("start", {"fps": fps, "properties": project_properties(Path(path))})
+            send_to_page("start", {"fps": fps, "volume": volume, "paused": paused,
+                                   "properties": project_properties(Path(path))})
             if requested:
                 GLib.timeout_add(30, capture)
 
@@ -112,8 +123,18 @@ def main():
         Gtk.main_quit()
         return True
 
+    def navigation(_view, decision, kind):
+        if kind == WebKit2.PolicyDecisionType.NEW_WINDOW_ACTION or (
+            loaded and kind == WebKit2.PolicyDecisionType.NAVIGATION_ACTION
+            and decision.get_navigation_action().is_user_gesture()
+        ):
+            decision.ignore()
+            return True
+        return False
+
     view.connect("load-changed", on_load)
     view.connect("load-failed", load_failed)
+    view.connect("decide-policy", navigation)
     view.connect("web-process-terminated", load_failed)
     window.connect("damage-event", damaged)
     GLib.io_add_watch(0, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, request)

@@ -33,11 +33,13 @@ pub(super) enum ChannelSource {
     #[default]
     Empty,
     Texture(usize),
+    Cube(usize),
+    Audio,
     Buffer(usize),
 }
 
 pub(super) struct PreparedTexture {
-    pub(super) bitmap: image::RgbaImage,
+    pub(super) faces: Vec<image::RgbaImage>,
     pub(super) srgb: bool,
 }
 
@@ -217,28 +219,53 @@ fn parse(source: &str, root: &Path) -> Result<PreparedToy> {
                     }
                     ChannelSource::Buffer(buffer)
                 }
-                "texture" => {
+                "audio" | "music" | "musicstream" | "mic" => ChannelSource::Audio,
+                "texture" | "cubemap" => {
                     let path = texture_path(root, &input)?;
-                    let key = (path, vflip, srgb);
+                    let cube = input.ctype == "cubemap";
+                    let key = (path, vflip, srgb, cube);
                     let texture =
                         if let Some(index) = texture_keys.iter().position(|item| *item == key) {
                             index
                         } else {
-                            let mut bitmap = super::layer_bitmap::read(&key.0)?;
-                            texture_bytes += bitmap.as_raw().len();
-                            ensure!(
-                                texture_bytes <= MAX_LAYER_TEXTURE_BYTES,
-                                "Shadertoy textures exceed 96 MiB"
-                            );
-                            if vflip {
-                                image::imageops::flip_vertical_in_place(&mut bitmap);
+                            let mut faces = Vec::new();
+                            for face in 0..if cube { 6 } else { 1 } {
+                                let path = if face == 0 {
+                                    key.0.clone()
+                                } else {
+                                    cube_face(root, &key.0, face)?
+                                };
+                                let mut bitmap = super::layer_bitmap::read(&path)?;
+                                if cube {
+                                    let width = bitmap.width();
+                                    ensure!(
+                                        width == bitmap.height()
+                                            && faces.first().is_none_or(
+                                                |base: &image::RgbaImage| base.width() == width
+                                            ),
+                                        "Shadertoy cubemap needs six equally sized square faces",
+                                    );
+                                }
+                                texture_bytes += bitmap.as_raw().len();
+                                ensure!(
+                                    texture_bytes <= MAX_LAYER_TEXTURE_BYTES,
+                                    "Shadertoy textures exceed 96 MiB"
+                                );
+                                if vflip {
+                                    image::imageops::flip_vertical_in_place(&mut bitmap);
+                                }
+                                faces.push(bitmap);
                             }
                             let index = textures.len();
-                            textures.push(PreparedTexture { bitmap, srgb });
+                            textures.push(PreparedTexture { faces, srgb });
                             texture_keys.push(key);
                             index
                         };
-                    ChannelSource::Texture(texture)
+                    if cube {
+                        ChannelSource::Cube(texture)
+                    } else {
+                        ChannelSource::Texture(texture)
+                    }
                 }
                 other => bail!("Unsupported Shadertoy channel type {other:?}"),
             };
@@ -256,10 +283,14 @@ fn parse(source: &str, root: &Path) -> Result<PreparedToy> {
         let source = super::layer_glsl::translate_shadertoy(
             &format!("{code}\n{}", pass.code),
             order != IMAGE,
+            channels.map(|channel| matches!(channel.source, ChannelSource::Cube(_))),
         )
         .with_context(|| format!("Compile Shadertoy pass {:?}", pass.name))?;
-        let track_audio =
-            super::layer_source::uses_audio(code) || super::layer_source::uses_audio(&pass.code);
+        let track_audio = super::layer_source::uses_audio(code)
+            || super::layer_source::uses_audio(&pass.code)
+            || channels
+                .iter()
+                .any(|channel| matches!(channel.source, ChannelSource::Audio));
         let track_cursor =
             super::layer_source::uses_cursor(code) || super::layer_source::uses_cursor(&pass.code);
         prepared.push(PreparedPass {
@@ -273,10 +304,14 @@ fn parse(source: &str, root: &Path) -> Result<PreparedToy> {
                 fragment_only: true,
                 assets: [None, None, None, None],
                 rectangle: None,
+                particle_count: 0,
+                additive: false,
                 actions: Default::default(),
                 track_pointer: false,
                 track_audio,
                 track_cursor,
+                track_power: super::layer_source::uses_power(&pass.code)
+                    || super::layer_source::uses_power(code),
                 track_date: super::layer_source::uses_date(&pass.code)
                     || super::layer_source::uses_date(code),
             },
@@ -317,6 +352,26 @@ fn texture_path(root: &Path, input: &Input) -> Result<PathBuf> {
         "Shadertoy texture is outside the export directory"
     );
     Ok(path)
+}
+
+fn cube_face(root: &Path, first: &Path, index: usize) -> Result<PathBuf> {
+    let stem = first
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .context("Cubemap face needs a file stem")?;
+    let extension = first
+        .extension()
+        .and_then(|value| value.to_str())
+        .context("Cubemap face needs an extension")?;
+    let face = first
+        .with_file_name(format!("{stem}_{index}.{extension}"))
+        .canonicalize()
+        .with_context(|| format!("Find Shadertoy cubemap face {index}"))?;
+    ensure!(
+        face.starts_with(root.canonicalize()?),
+        "Cubemap face escapes the export directory"
+    );
+    Ok(face)
 }
 
 #[cfg(test)]

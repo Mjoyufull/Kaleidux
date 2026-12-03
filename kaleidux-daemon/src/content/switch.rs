@@ -181,7 +181,9 @@ pub(crate) fn switch_wallpaper_content(
             repeat: config.is_none_or(|config| config.gif_loop),
         }))
     } else {
-        video::is_web_path(&path).then_some(video::CanvasSource::Web)
+        video::is_web_path(&path).then_some(video::CanvasSource::Web {
+            volume: config.map_or(0, |config| config.web_volume),
+        })
     };
     let content_type = if canvas.is_some() {
         queue::ContentType::Video

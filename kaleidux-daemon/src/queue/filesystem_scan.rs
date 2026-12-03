@@ -61,7 +61,9 @@ impl SmartQueue {
                     lists.push(path);
                     return None;
                 }
-                if blacklist.contains(path.as_path()) {
+                if crate::runtime::layer_rules::is_depth_sidecar(&path)
+                    || blacklist.contains(path.as_path())
+                {
                     return None;
                 }
                 let metadata = entry.metadata().ok()?;

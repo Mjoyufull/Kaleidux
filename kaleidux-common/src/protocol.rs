@@ -45,6 +45,8 @@ pub enum Request {
     Workshop {
         item: String,
         output: Option<String>,
+        #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+        properties: serde_json::Map<String, serde_json::Value>,
     },
     #[serde(rename = "set")]
     Set {
@@ -93,6 +95,10 @@ pub enum Request {
     Uninhibit { reason: String },
     #[serde(rename = "inhibitors", alias = "inhibitors_list")]
     Inhibitors,
+    #[serde(rename = "power")]
+    Power,
+    #[serde(rename = "web")]
+    Web(crate::WebRequest),
     #[serde(rename = "stop")]
     Stop,
     #[serde(rename = "reload")]
@@ -175,6 +181,8 @@ pub enum Response {
     History(Vec<String>),
     PerfSnapshot(String),
     Inhibitors(Vec<String>),
+    Power(crate::PowerStatus),
+    Web(Vec<crate::WebState>),
 }
 
 #[derive(Debug, Serialize, Deserialize)]

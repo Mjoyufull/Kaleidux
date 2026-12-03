@@ -42,6 +42,10 @@ pub(crate) async fn handle_command(
             return super::layer_commands::query(&ctx, output)
                 .unwrap_or_else(|error| Response::Error(format!("{error:#}")));
         }
+        Request::Web(request) => {
+            return super::layer_commands::web(&mut ctx, request)
+                .unwrap_or_else(|error| Response::Error(format!("{error:#}")));
+        }
         Request::MorphWatch { .. } => {
             return Response::Error("Use the morph event socket stream".into());
         }
@@ -455,6 +459,8 @@ pub(crate) async fn handle_command(
             }
             Err(e) => Response::Error(e.to_string()),
         },
+        Request::Web(_) => unreachable!("HTML requests are handled before playback commands"),
+        Request::Power => Response::Power(super::battery::BatteryMonitor::default().status()),
         Request::Inhibitors => Response::Inhibitors(monitor_manager.inhibitors()),
         Request::Stop => {
             info!("[CMD] Stopping all video players");
@@ -531,7 +537,7 @@ pub(super) fn clear_media(ctx: &mut CommandContext<'_>, name: &str) {
     }
 }
 
-fn pause_active_video_players(
+pub(super) fn pause_active_video_players(
     video_players: &HashMap<String, crate::video::VideoPlayer>,
     pending_image_video_stops: &HashMap<String, crate::video::VideoPlayer>,
 ) {
@@ -542,7 +548,7 @@ fn pause_active_video_players(
     }
 }
 
-fn resume_active_video_players(
+pub(super) fn resume_active_video_players(
     video_players: &HashMap<String, crate::video::VideoPlayer>,
     pending_image_video_stops: &HashMap<String, crate::video::VideoPlayer>,
     display_power_suspended: bool,

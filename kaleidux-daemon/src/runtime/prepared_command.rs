@@ -47,15 +47,43 @@ pub(crate) fn needs_preparation(request: &Request) -> bool {
 }
 
 pub(crate) async fn prepare_command(request: Request) -> anyhow::Result<PreparedCommand> {
-    let request = if let Request::Workshop { item, output } = request {
+    let request = if let Request::Workshop {
+        item,
+        output,
+        properties,
+    } = request
+    {
         let job = spawn_blocking_tracked(BackgroundWorkKind::QueueDiscovery, move || {
-            crate::scene::workshop_path(std::path::Path::new(&item))
+            let path = crate::scene::workshop_path(std::path::Path::new(&item))?;
+            let prepared = if properties.is_empty() {
+                None
+            } else {
+                anyhow::ensure!(
+                    crate::scene::is_scene(&path),
+                    "Property overrides require a Workshop scene. For HTML use kldctl web."
+                );
+                Some(crate::scene::open_with_properties(&path, properties)?)
+            };
+            Ok::<_, anyhow::Error>((path, prepared))
         })
         .ok_or_else(|| anyhow::anyhow!("Workshop discovery is busy"))?;
-        Request::Set {
-            path: job.await??.to_string_lossy().into_owned(),
-            output,
+        let (path, prepared) = job.await??;
+        let path = path.to_string_lossy().into_owned();
+        if let Some(prepared) = prepared {
+            let mut command =
+                PreparedCommand::from(Request::LayersSet(kaleidux_common::LayerSelection {
+                    output,
+                    stage: kaleidux_common::LayerStage::Wallpaper,
+                    layers: vec![path],
+                    fps: prepared.fps,
+                    group: None,
+                    layout: None,
+                    presentation: Default::default(),
+                }));
+            command.prepared_layers = Some(prepared);
+            return Ok(command);
         }
+        Request::Set { path, output }
     } else {
         request
     };

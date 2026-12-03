@@ -17,6 +17,19 @@ fn stroke(point: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
 fn icon(point: vec2<f32>, radius: f32) -> f32 {
     let p = point / max(radius, 1.0);
     let aa = 1.0 / max(radius, 1.0);
+    if GLASS_ROLE == 8u || GLASS_ROLE == 9u {
+        let top = vec2<f32>(p.x, abs(p.y));
+        let repeat = min(stroke(top, vec2<f32>(-0.25, 0.18), vec2<f32>(0.24, 0.18)),
+            stroke(top, vec2<f32>(0.24, 0.18), vec2<f32>(0.34, 0.06)));
+        let shuffle = min(stroke(p, vec2<f32>(-0.33, -0.16), vec2<f32>(0.17, 0.16)),
+            stroke(p, vec2<f32>(-0.33, 0.16), vec2<f32>(0.17, -0.16)));
+        let q = vec2<f32>(p.x, abs(p.y) - 0.16);
+        let arrows = min(stroke(q, vec2<f32>(0.13, -0.09), vec2<f32>(0.25, 0.0)),
+            stroke(q, vec2<f32>(0.13, 0.09), vec2<f32>(0.25, 0.0)));
+        let track = select(2.0, stroke(p, vec2<f32>(0.0, -0.08), vec2<f32>(0.0, 0.07)), REPEAT_TRACK);
+        let distance = select(min(shuffle, arrows), min(repeat, track), GLASS_ROLE == 9u);
+        return 1.0 - smoothstep(0.033 - aa * 0.4, 0.033 + aa, distance);
+    }
     if GLASS_ROLE == 4u {
         let bars = rounded_box(vec2<f32>(abs(p.x) - 0.14, p.y), vec2<f32>(0.061, 0.245), 0.036);
         return 1.0 - smoothstep(-aa, aa, bars);
@@ -40,6 +53,16 @@ fn layer(uv: vec2<f32>) -> vec4<f32> {
         return vec4<f32>(0.006, 0.011, 0.024, haze * mask * 0.44);
     }
     let viewport = 1.0 / max(vec2<f32>(fwidth(uv.x), fwidth(uv.y)), vec2<f32>(0.00001));
+    if GLASS_ROLE == 7u {
+        let edge = min(uv.x, 1.0 - uv.x) * viewport.x;
+        let progress = clamp(frame.data.x, 0.0, 1.0);
+        let distance = abs(uv.y - 0.5) * viewport.y;
+        let rail = smoothstep(0.0, 2.0, edge) * (1.0 - smoothstep(1.1, 2.5, distance));
+        let fill = 1.0 - smoothstep(progress - 0.006, progress + 0.006, uv.x);
+        let bead = 1.0 - smoothstep(2.5, 4.0, length((uv - vec2<f32>(progress, 0.5)) * viewport));
+        return vec4<f32>(mix(vec3<f32>(0.66, 0.75, 0.83), vec3<f32>(0.78, 0.94, 1.0), max(fill, bead)),
+            max(rail * mix(0.30, 0.90, fill), bead));
+    }
     let half_size = max(viewport * 0.5 - 1.0, vec2<f32>(1.0));
     let p = (uv - 0.5) * viewport;
     let button = GLASS_ROLE >= 2u;
@@ -68,7 +91,8 @@ fn layer(uv: vec2<f32>) -> vec4<f32> {
         let lens = exp(-dot(glint, glint) * 17.0);
         colour = mix(colour, vec4<f32>(0.72, 0.87, 0.98, 0.62 * mask), lens * 0.59);
         let glyph = icon(p, short_edge * 1.85);
-        colour = mix(colour, vec4<f32>(0.95, 0.985, 1.0, 1.0), glyph * mask);
+        let ink = select(vec3<f32>(0.95, 0.985, 1.0), vec3<f32>(1.0, 0.61, 0.78), GLASS_ACTIVE);
+        colour = mix(colour, vec4<f32>(ink, 1.0), glyph * mask);
     }
     return colour;
 }

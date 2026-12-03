@@ -62,6 +62,23 @@ Its optional `presentation` has `order` and `enter_ms`.
 Use the existing `on_morph_action(action, output, x, y)` hook or
 `morph-watch` to act on your bindings.
 
+Install a reusable widget with a TOML recipe. The recipe can specify a
+group, output, anchor, size, margins, layout and variables. File paths
+start in the recipe's directory. Each widget can receive its own
+`frame.data` and `control()` values independently.
+
+```sh
+./target/release/kldctl widget examples/widgets/status.toml --var 'title=Battery'
+./target/release/kldctl react --group status '{"data":[0.55,0,0,0]}'
+./target/release/kldctl widget examples/widgets/status.toml --clear
+```
+
+The `battery` morph reads the native power provider. WGSL can use
+`frame.power.xy` and GLSL can use `kldPower.xy`. The x value is charge
+from 0 to 1, and y is 1 while on battery and 0 on external power.
+Unavailable values are -1. Power is sampled while a shader uses it or a
+battery policy is enabled.
+
 ## Wallpaper rules
 
 ```toml
@@ -89,10 +106,22 @@ On Wayland, `layer = "top"` or `layer = "overlay"` in an output section
 lets a morph-only surface show the desktop through its transparent areas.
 Leave that output's wallpaper path unset or clear it with `kldctl clear`.
 
-Use `kldctl workshop PROJECT` for an installed Workshop project, and
-`kldctl set scene.json` for an unpacked scene. Scene image layers support
-position, rotation, scale, opacity and colour tint. The scene reader
-supports local bitmap and TEX assets and the basic image material chain.
+Workshop scenes support image position, rotation, scale, opacity, tint,
+additive blending and cursor parallax. The scene reader loads local bitmap and TEX assets
+through image materials, system-font labels, and one sphere emitter per
+particle object. An emitter can use size, lifetime, and velocity ranges
+and gravity. Use declared project properties to override values on load.
+Skipped objects are counted in the daemon log.
+
+```sh
+./target/release/kldctl workshop examples/scenes/workshop-sparks --property 'caption=Evening'
+./target/release/kldctl workshop examples/scenes/workshop-sparks --property showcaption=false
+```
+
+Use `parallax=auto` in a wallpaper shader rule to look for a sibling
+`name.depth.png` beside `name.jpg` or `name.png`. Depth uses the image's
+cover crop, margins and tiling. A missing map uses the procedural
+parallax effect.
 
 ## Shader files
 
@@ -116,7 +145,7 @@ fn layer(uv: vec2<f32>) -> vec4<f32> {
 - `control(0u)` through `control(31u)` read 32 additional values. Update them together with `kldctl react '{"controls":[0.2,0.6]}'`. Missing elements in a supplied array reset to zero.
 - `frame.date` holds the local year, month (1–12), day and seconds since midnight. It updates on rendered frames. Use `kldctl react '{"date":[2026,11,27,43200]}'` to override it and `kldctl react '{"live_date":true}'` to return to the local clock.
 - `audio_band(0u)` through `audio_band(63u)` read the spectrum.
-- A shader in the effects stack can read the previous image with `sample(uv)`. Morphs return linear RGB and straight alpha.
+- A shader in the effects stack can read the previous image with `sample(uv)`. Morphs return linear RGB and straight alpha. Use `blend=additive` on a morph to add its alpha-weighted colour over what's already drawn.
 
 GLSL accepts a fragment `main()` or Shadertoy's `mainImage()`. Shadertoy
 inputs include `iResolution`, `iTime`, `iTimeDelta`, `iFrame`, `iFrameRate`,
@@ -142,13 +171,19 @@ Kaleidux runs Common, Buffer A through D, and Image in that order.
 A buffer channel reads the current frame after its producer has run.
 Self-reads and reads from later buffers use the previous frame.
 Copy image assets next to the export and use relative `filepath` entries
-or mirror the export's `media/` paths. Channels support 2D images and
-buffers with nearest or linear sampling and clamp or repeat wrapping.
+or mirror the export's `media/` paths. Channels support 2D images, buffers,
+local cubemaps, and live audio. A cubemap uses six equal square faces
+with the name of the first face followed by `_1` through `_5` for the
+remaining faces. Their order is +X, -X, +Y, -Y, +Z, -Z.
+Use `audio`, `music`, `musicstream`, or `mic` inputs for the daemon's
+configured desktop source. The texture is 512×2 with spectrum at y=0.25
+and mono waveform at y=0.75. Sampling supports nearest or linear and
+clamp or repeat.
 At large resolutions the buffer targets downscale together to fit a
 192 MiB budget. Image still renders at output resolution.
 
 ```sh
-kldctl shader-wallpaper /path/to/scene.shadertoy.json --fps 60
+./target/release/kldctl shader-wallpaper examples/shadertoy/spectrum.shadertoy.json
 ```
 
 Use `kldctl shader /path/to/preset.slangp` for RetroArch Slang presets.
@@ -222,11 +257,17 @@ wallpaper is playing. It stops when playback is paused or those
 wallpapers are cleared. The external provider works without that setting.
 
 Local HTML wallpapers get `wallpaperRegisterAudioListener` and the
-`wallpaperPropertyListener` callbacks for FPS, initial properties and
-pause. The optional `project.json` beside the page supplies the initial
-properties. `kldctl react` sends the same pointer and audio data used by
-shaders. The audio bridge supplies 128 values by repeating the 64 bands
-for each channel.
+`wallpaperPropertyListener` callbacks for general properties, user
+properties and pause. The optional `project.json` beside the page supplies
+initial values. Use `web-interactive = true` to receive desktop pointer
+movement, clicks and scroll on a web wallpaper. The audio bridge supplies
+128 values by repeating the 64 bands for each channel.
+
+```sh
+./target/release/kldctl workshop examples/scenes/web-clock
+./target/release/kldctl web '{"accent":"#2e857d","seconds":true}' --volume 0
+./target/release/kldctl web
+```
 
 The glass player has floating text, fitted cover art, and glass transport
 controls. Track details, controls, and lyrics animate independently. Use
@@ -266,6 +307,16 @@ prefers playing players, then paused players. Use `--player` to choose
 one. The example preserves local artwork and timed lyrics through metadata
 gaps on the same track. Desktop mpv appears when it exports
 an MPRIS service through a plugin. [mpv-mpris](https://github.com/hoyon/mpv-mpris)
+
+The glass layout shows a seek bar when duration is available. It also shows
+shuffle and repeat when the player exports those controls. Use
+`--no-progress` or `--no-extended-controls` to hide them.
+
+```sh
+./target/release/kldctl player seek-to 42
+./target/release/kldctl player shuffle on
+./target/release/kldctl player repeat playlist
+```
 
 Text morphs accept `fit=contain` and `align=left` or `align=center` to
 preserve glyph proportions. Image morphs also accept `fit=cover` and a

@@ -24,7 +24,12 @@ pub use layers::{
     MAX_MORPHS_PER_OUTPUT, MorphEvent, MorphGesture, MorphGroup, MorphLayout, MorphPresentation,
     OutputLayers,
 };
-pub use media_player::{MediaPlayerAction, MediaPlayerRequest, MediaPlayerStatus, PlaybackState};
+mod power;
+mod web;
+pub use media_player::{
+    MediaPlayerAction, MediaPlayerRequest, MediaPlayerStatus, PlaybackState, RepeatMode,
+};
+pub use power::PowerStatus;
 pub use protocol::{
     BlacklistCommand, KEntry, MAX_INHIBITOR_REASON_LEN, MAX_INHIBITORS, OutputInfo,
     PlaylistCommand, Request, Response, validate_inhibit_reason,
@@ -32,6 +37,7 @@ pub use protocol::{
 pub use wallpaper_data::{
     DEFAULT_FRAME_EDGE, FrameRequest, MAX_FRAME_EDGE, MAX_FRAME_PNG_BYTES, WallpaperInfo,
 };
+pub use web::{WebRequest, WebState};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "kebab-case", tag = "type")]

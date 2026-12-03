@@ -1926,6 +1926,7 @@ dependencies = [
  "clap",
  "dirs",
  "kaleidux-common",
+ "libc",
  "serde",
  "serde_json",
  "tokio",

@@ -8,10 +8,12 @@
 )]
 use clap::{Parser, Subcommand};
 use kaleidux_common::{MediaPlayerAction, MediaPlayerRequest, Request, Response};
+use std::path::PathBuf;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 mod layers;
 mod wallpaper_data;
+mod widgets;
 use layers::layer_request;
 
 #[derive(Parser)]
@@ -93,6 +95,17 @@ enum Commands {
         #[arg(short, long)]
         output: Option<String>,
     },
+    /// Install or clear a reusable morph recipe
+    Widget {
+        file: PathBuf,
+        /// Override a recipe variable with NAME=VALUE
+        #[arg(long = "var")]
+        variables: Vec<String>,
+        #[arg(long)]
+        clear: bool,
+        #[arg(short, long)]
+        output: Option<String>,
+    },
     /// Print morph activations as JSON lines
     MorphWatch {
         #[arg(short, long)]
@@ -117,6 +130,9 @@ enum Commands {
     /// Send pointer, audio, date and custom values to the active shaders (JSON)
     React {
         values: String,
+        /// Apply data and controls to this named morph group
+        #[arg(long)]
+        group: Option<String>,
         #[arg(short, long)]
         output: Option<String>,
     },
@@ -172,12 +188,26 @@ enum Commands {
     /// Open a local Wallpaper Engine project, package or installed Workshop item
     Workshop {
         item: String,
+        /// Override a declared scene property using NAME=JSON
+        #[arg(long = "property")]
+        properties: Vec<String>,
         #[arg(short, long)]
         output: Option<String>,
     },
     /// Display an image or video from the slideshow or an external path
     Img {
         path: std::path::PathBuf,
+        #[arg(short, long)]
+        output: Option<String>,
+    },
+    /// Show the system power source and battery charge as JSON
+    Power,
+    /// Read or update an active HTML wallpaper
+    Web {
+        /// Property values as JSON
+        properties: Option<String>,
+        #[arg(long, value_parser = clap::value_parser!(u8).range(0..=100))]
+        volume: Option<u8>,
         #[arg(short, long)]
         output: Option<String>,
     },
@@ -310,11 +340,36 @@ enum PlayerSubcommand {
     Stop,
     Next,
     Previous,
+    /// Turn shuffle on or off
+    Shuffle {
+        mode: Toggle,
+    },
+    /// Repeat the current track, the playlist, or switch repeat off
+    Repeat {
+        mode: PlayerRepeat,
+    },
+    /// Seek to a position in the current track
+    SeekTo {
+        seconds: u64,
+    },
     /// Seek relative to the current playback position
     Seek {
         #[arg(allow_negative_numbers = true)]
         seconds: i64,
     },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Toggle {
+    Off,
+    On,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum PlayerRepeat {
+    Off,
+    Track,
+    Playlist,
 }
 
 #[derive(Subcommand)]
@@ -429,13 +484,26 @@ async fn run() -> anyhow::Result<()> {
             fps,
             output,
         )?,
-        Commands::React { values, output } => {
+        Commands::React {
+            values,
+            output,
+            group,
+        } => {
             let mut inputs: kaleidux_common::LayerInputs = serde_json::from_str(&values)?;
             if output.is_some() {
                 inputs.output = output;
             }
+            if group.is_some() {
+                inputs.group = group;
+            }
             Request::LayerInputs(inputs)
         }
+        Commands::Widget {
+            file,
+            variables,
+            clear,
+            output,
+        } => widgets::request(&file, variables, clear, output)?,
         Commands::Layers { output } => Request::LayersQuery { output },
         Commands::Info { output } => Request::WallpaperInfo { output },
         Commands::Frame(args) => Request::Frame(args.request()?),
@@ -477,13 +545,33 @@ async fn run() -> anyhow::Result<()> {
                 Request::Set { path, output }
             }
         }
-        Commands::Workshop { item, output } => {
+        Commands::Workshop {
+            item,
+            output,
+            properties,
+        } => {
             let item = if item.bytes().all(|byte| byte.is_ascii_digit()) {
                 item
             } else {
                 media_locator(item.into())?
             };
-            Request::Workshop { item, output }
+            let properties = properties
+                .iter()
+                .map(|assignment| {
+                    let (name, value) = assignment
+                        .split_once('=')
+                        .ok_or_else(|| anyhow::anyhow!("Use --property NAME=JSON"))?;
+                    anyhow::ensure!(!name.is_empty(), "Workshop property name is empty");
+                    let value = serde_json::from_str(value)
+                        .unwrap_or_else(|_| serde_json::Value::String(value.into()));
+                    Ok((name.to_owned(), value))
+                })
+                .collect::<anyhow::Result<serde_json::Map<_, _>>>()?;
+            Request::Workshop {
+                item,
+                output,
+                properties,
+            }
         }
         Commands::Img { path, output } => Request::Img {
             path: media_locator(path)?,
@@ -508,6 +596,19 @@ async fn run() -> anyhow::Result<()> {
         Commands::Inhibit { reason } => Request::Inhibit { reason },
         Commands::Uninhibit { reason } => Request::Uninhibit { reason },
         Commands::Inhibitors { .. } => Request::Inhibitors,
+        Commands::Power => Request::Power,
+        Commands::Web {
+            properties,
+            volume,
+            output,
+        } => Request::Web(kaleidux_common::WebRequest {
+            properties: properties
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?,
+            output,
+            volume,
+        }),
         Commands::Stop => Request::Stop,
         Commands::Query => Request::QueryOutputs,
         Commands::Reload => Request::Reload,
@@ -550,6 +651,22 @@ async fn run() -> anyhow::Result<()> {
                 PlayerSubcommand::Stop => MediaPlayerAction::Stop,
                 PlayerSubcommand::Next => MediaPlayerAction::Next,
                 PlayerSubcommand::Previous => MediaPlayerAction::Previous,
+                PlayerSubcommand::Shuffle { mode } => MediaPlayerAction::Shuffle {
+                    enabled: matches!(mode, Toggle::On),
+                },
+                PlayerSubcommand::Repeat { mode } => MediaPlayerAction::Repeat {
+                    mode: match mode {
+                        PlayerRepeat::Off => kaleidux_common::RepeatMode::Off,
+                        PlayerRepeat::Track => kaleidux_common::RepeatMode::Track,
+                        PlayerRepeat::Playlist => kaleidux_common::RepeatMode::Playlist,
+                    },
+                },
+                PlayerSubcommand::SeekTo { seconds } => MediaPlayerAction::SeekTo {
+                    position_us: i64::try_from(seconds)?
+                        .checked_mul(1_000_000)
+                        .ok_or_else(|| anyhow::anyhow!("Seek position is out of range"))?,
+                    track_id: None,
+                },
                 PlayerSubcommand::Seek { seconds } => MediaPlayerAction::Seek {
                     offset_us: seconds
                         .checked_mul(1_000_000)
@@ -593,6 +710,12 @@ async fn run() -> anyhow::Result<()> {
                     match resp {
                         Response::WallpaperInfo(info) => {
                             println!("{}", serde_json::to_string_pretty(&info)?);
+                        }
+                        Response::Web(state) => {
+                            println!("{}", serde_json::to_string_pretty(&state)?)
+                        }
+                        Response::Power(status) => {
+                            println!("{}", serde_json::to_string_pretty(&status)?)
                         }
                         Response::MediaPlayer(status) => {
                             println!("{}", serde_json::to_string_pretty(&status)?);

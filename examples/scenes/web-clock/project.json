@@ -1,0 +1,10 @@
+{
+  "type": "web",
+  "file": "index.html",
+  "general": {
+    "properties": {
+      "accent": { "type": "text", "value": "#5872b5" },
+      "seconds": { "type": "bool", "value": false }
+    }
+  }
+}

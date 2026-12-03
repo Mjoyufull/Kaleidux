@@ -65,6 +65,10 @@ pub struct OutputConfig {
     #[serde(default = "default_volume")]
     pub volume: u8,
     #[serde(default)]
+    pub web_volume: u8,
+    #[serde(default)]
+    pub web_interactive: bool,
+    #[serde(default)]
     pub sorting: SortingStrategy,
     #[serde(default = "default_layer")]
     pub layer: Layer,
@@ -181,6 +185,7 @@ pub struct GlobalConfig {
     pub love_heart_animate_on_show: Option<bool>,
     #[serde(default)]
     pub desktop_audio: bool,
+    pub(crate) battery: Option<crate::runtime::battery::BatteryPolicy>,
     pub desktop_audio_source: Option<String>,
     #[serde(default)]
     pub(crate) layer_rules: Vec<crate::runtime::layer_rules::LayerRule>,
@@ -195,6 +200,8 @@ pub struct GlobalConfig {
     pub gif_speed: Option<f32>,
     pub gif_loop: Option<bool>,
     pub volume: Option<u8>,
+    pub web_volume: Option<u8>,
+    pub web_interactive: Option<bool>,
     pub script_path: Option<PathBuf>,
     pub sorting: Option<SortingStrategy>,
     /// How often to tick Rhai scripts (in seconds), default 1
@@ -238,6 +245,7 @@ impl Default for GlobalConfig {
             love_heart_position: None,
             love_heart_animate_on_show: None,
             desktop_audio: false,
+            battery: None,
             desktop_audio_source: None,
             layer_rules: Vec::new(),
             monitor_behavior: MonitorBehavior::default(),
@@ -249,6 +257,8 @@ impl Default for GlobalConfig {
             gif_speed: None,
             gif_loop: None,
             volume: None,
+            web_volume: None,
+            web_interactive: None,
             script_path: None,
             sorting: None,
             script_tick_interval: default_script_tick_interval(),
@@ -282,6 +292,8 @@ pub struct PartialOutputConfig {
     pub gif_speed: Option<f32>,
     pub gif_loop: Option<bool>,
     pub volume: Option<u8>,
+    pub web_volume: Option<u8>,
+    pub web_interactive: Option<bool>,
     pub sorting: Option<SortingStrategy>,
     pub layer: Option<Layer>,
     pub default_playlist: Option<String>,
@@ -501,6 +513,8 @@ impl Config {
             gif_speed: self.global.gif_speed,
             gif_loop: self.global.gif_loop,
             volume: self.global.volume,
+            web_volume: self.global.web_volume,
+            web_interactive: self.global.web_interactive,
             sorting: self.global.sorting,
             layer: None,
             default_playlist: self.global.default_playlist.clone(),
@@ -572,6 +586,8 @@ impl PartialOutputConfig {
         if other.volume.is_some() {
             self.volume = other.volume;
         }
+        self.web_volume = other.web_volume.or(self.web_volume);
+        self.web_interactive = other.web_interactive.or(self.web_interactive);
         if other.sorting.is_some() {
             self.sorting = other.sorting;
         }
@@ -612,6 +628,8 @@ impl PartialOutputConfig {
                 .clamp(0.1, 8.0),
             gif_loop: self.gif_loop.unwrap_or(true),
             volume: self.volume.unwrap_or(100),
+            web_volume: self.web_volume.unwrap_or(0).min(100),
+            web_interactive: self.web_interactive.unwrap_or(false),
             sorting: self.sorting.unwrap_or_default(),
             layer: self.layer.unwrap_or_default(),
             default_playlist: self.default_playlist,

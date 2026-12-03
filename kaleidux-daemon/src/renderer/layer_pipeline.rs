@@ -18,6 +18,8 @@ pub(super) struct LayerFrame {
     pub(super) params: [f32; 4],
     pub(super) timing: [f32; 4],
     pub(super) signals: super::layers::Signals,
+    pub(super) content_rect: [f32; 4],
+    pub(super) content_uv: [f32; 4],
 }
 
 pub(crate) struct LayerPipelines {
@@ -25,6 +27,8 @@ pub(crate) struct LayerPipelines {
     pub(crate) asset_bytes: usize,
     pub(crate) fps: u16,
     pub(super) start: Instant,
+    pub(super) local_data: Option<[f32; 4]>,
+    pub(super) local_controls: Option<[[f32; 4]; 8]>,
     enter: Option<Duration>,
     pub(super) pipelines: Vec<Arc<wgpu::RenderPipeline>>,
     pub(super) wallpaper_intermediate: Vec<Arc<wgpu::RenderPipeline>>,
@@ -37,11 +41,13 @@ pub(crate) struct LayerPipelines {
     depth: Option<wgpu::TextureView>,
     pub(super) morph_bindings: Vec<wgpu::BindGroup>,
     pub(super) rectangles: Vec<Option<[f32; 4]>>,
+    pub(super) particle_counts: Vec<u32>,
     pub(super) actions: Vec<[Option<String>; 4]>,
     pub(super) pointer_regions: Vec<[f32; 4]>,
     pub(super) uses_audio: bool,
     pub(super) uses_cursor: bool,
     pub(super) uses_date: bool,
+    pub(super) uses_power: bool,
     pub(super) feedback: Option<super::layer_feedback::Feedback>,
     #[cfg(feature = "retroarch-shaders")]
     pub(super) retro: Option<super::layer_retro::Retro>,
@@ -110,7 +116,12 @@ impl LayerPipelines {
                 };
                 Arc::clone(
                     compiled
-                        .entry((target, layer.fragment_only, layer.source.as_str()))
+                        .entry((
+                            target,
+                            layer.fragment_only,
+                            layer.additive,
+                            layer.source.as_str(),
+                        ))
                         .or_insert_with(|| {
                             Arc::new(pipeline(ctx, &pipeline_layout, target, layer, filter))
                         }),
@@ -192,6 +203,8 @@ impl LayerPipelines {
             fps: prepared.fps,
             start: Instant::now(),
             enter: None,
+            local_data: None,
+            local_controls: None,
             pipelines,
             wallpaper_intermediate,
             source: prepared.source.clone(),
@@ -202,6 +215,11 @@ impl LayerPipelines {
             sampler,
             depth,
             morph_bindings,
+            particle_counts: prepared
+                .shaders
+                .iter()
+                .map(|layer| layer.particle_count)
+                .collect(),
             rectangles: prepared
                 .shaders
                 .iter()
@@ -233,6 +251,11 @@ impl LayerPipelines {
                     .feedback
                     .as_ref()
                     .is_some_and(|toy| toy.passes.iter().any(|pass| pass.layer.track_date)),
+            uses_power: prepared.shaders.iter().any(|layer| layer.track_power)
+                || prepared
+                    .feedback
+                    .as_ref()
+                    .is_some_and(|toy| toy.passes.iter().any(|pass| pass.layer.track_power)),
             feedback: prepared
                 .feedback
                 .as_ref()
@@ -256,11 +279,14 @@ impl LayerPipelines {
                 fragment_only: false,
                 assets: [None, None, None, None],
                 rectangle: None,
+                particle_count: 0,
+                additive: false,
                 actions: Default::default(),
                 track_pointer: false,
                 track_audio: false,
                 track_cursor: false,
                 track_date: false,
+                track_power: false,
             }],
         };
         Self::create(ctx, format, &prepared)
@@ -398,7 +424,11 @@ fn resources(
     let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
         binding,
         ty,
-        visibility: wgpu::ShaderStages::FRAGMENT,
+        visibility: if binding == 0 {
+            wgpu::ShaderStages::VERTEX_FRAGMENT
+        } else {
+            wgpu::ShaderStages::FRAGMENT
+        },
         count: None,
     };
     let tex_binding = |binding| {
@@ -512,6 +542,15 @@ pub(super) fn pipeline(
                     format,
                     blend: if replace {
                         None
+                    } else if layer.additive {
+                        Some(wgpu::BlendState {
+                            color: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::SrcAlpha,
+                                dst_factor: wgpu::BlendFactor::One,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                            alpha: wgpu::BlendComponent::OVER,
+                        })
                     } else {
                         Some(wgpu::BlendState::ALPHA_BLENDING)
                     },

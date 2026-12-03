@@ -3,6 +3,16 @@
 use crate::main_loop::MainLoopContext;
 use kaleidux_common::{LayerInputs, MorphEvent, MorphGesture};
 
+pub(crate) fn web_interactive(ctx: &MainLoopContext, output: &str) -> bool {
+    ctx.monitor_manager
+        .get_output_config(output)
+        .is_some_and(|config| config.web_interactive)
+        && ctx
+            .video_players
+            .get(output)
+            .is_some_and(crate::video::VideoPlayer::is_web_wallpaper)
+}
+
 pub(crate) fn position(ctx: &mut MainLoopContext, output: &str, pointer: [f32; 4], active: bool) {
     if ctx.powered_off_outputs.contains(output) {
         return;
@@ -61,6 +71,14 @@ pub(crate) fn activate(
                 gesture,
                 position,
             });
+        }
+    } else if web_interactive(ctx, &output)
+        && let Some(player) = ctx.video_players.get(&output)
+    {
+        match gesture {
+            MorphGesture::ScrollUp => player.web_wheel(released, -120.0),
+            MorphGesture::ScrollDown => player.web_wheel(released, 120.0),
+            _ => (),
         }
     }
 }

@@ -249,6 +249,38 @@ impl VideoPlayer {
         }
     }
 
+    pub(crate) fn web_state(&self, _output: String) -> Option<kaleidux_common::WebState> {
+        #[cfg(feature = "wallpaper-web")]
+        if self.is_web_wallpaper()
+            && let Some(canvas) = &self.canvas
+        {
+            return Some(canvas.web_state(_output));
+        }
+        None
+    }
+
+    pub(crate) fn apply_web_state(
+        &self,
+        _properties: &serde_json::Map<String, serde_json::Value>,
+        _volume: Option<u8>,
+    ) {
+        #[cfg(feature = "wallpaper-web")]
+        if self.is_web_wallpaper()
+            && let Some(canvas) = &self.canvas
+        {
+            canvas.apply_web_state(_properties, _volume);
+        }
+    }
+
+    pub(crate) fn web_wheel(&self, _position: [f32; 2], _delta: f32) {
+        #[cfg(feature = "wallpaper-web")]
+        if self.is_web_wallpaper()
+            && let Some(canvas) = &self.canvas
+        {
+            canvas.web_wheel(_position, _delta);
+        }
+    }
+
     pub(crate) fn uses_mpv(&self) -> bool {
         self.backend_kind == VideoBackendKind::Mpv
     }

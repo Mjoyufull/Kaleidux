@@ -78,7 +78,7 @@ def retro_layers(args, track, when, lines, action_prefix):
 
 def glass_layers(args, track, when, lines, prefix):
     if not track:
-        return [], [], []
+        return [], [], [], []
     left, top, width, height = args.rect
 
     def rect(x, y, w, h):
@@ -105,14 +105,30 @@ def glass_layers(args, track, when, lines, prefix):
     card.append(label(", ".join(track["artists"]), (leading, .65, .91-leading, .09), args.dim, args.font))
     controls_x = leading if leading > .1 else .21
     controls = []
+    playing = track["state"] == "playing"
+    repeat = track.get("repeat")
+    shuffle = track.get("shuffle")
+    items = []
+    if shuffle is not None and args.extended_controls:
+        items.append(("glass-shuffle-active" if shuffle else "glass-shuffle", "shuffle", False))
     if track["can_previous"]:
-        controls.append(plate("glass-prev", (controls_x, .79, .125, .135), "previous"))
-    if track["state"] == "playing" and track["can_pause"]:
-        controls.append(plate("glass-pause", (controls_x+.15, .763, .166, .184), "pause"))
-    elif track["state"] != "playing" and track["can_play"]:
-        controls.append(plate("glass-play", (controls_x+.15, .763, .166, .184), "play"))
+        items.append(("glass-prev", "previous", False))
+    if (playing and track["can_pause"]) or (not playing and track["can_play"]):
+        items.append(("glass-pause" if playing else "glass-play", "pause" if playing else "play", True))
     if track["can_next"]:
-        controls.append(plate("glass-next", (controls_x+.34, .79, .125, .135), "next"))
+        items.append(("glass-next", "next", False))
+    if repeat is not None and args.extended_controls:
+        styles = {"off": "glass-repeat", "playlist": "glass-repeat-active", "track": "glass-repeat-track"}
+        items.append((styles[repeat], "repeat", False))
+    pitch = min(.15, (.96 - controls_x) / max(1, len(items)))
+    for index, (name, action, primary) in enumerate(items):
+        size = pitch * (.93 if primary else .79)
+        controls.append(plate(name, (controls_x + index * pitch, .793 if primary else .81,
+                                     size, .166 if primary else .128), action))
+    progress = []
+    if track["duration_us"] and args.progress:
+        progress.append(plate("glass-progress", (leading, .738, .95 - leading, .052),
+                              "scrub" if track["can_seek"] else None))
 
     captions = []
     if lines and args.lyrics_mode != "off":
@@ -142,7 +158,7 @@ def glass_layers(args, track, when, lines, prefix):
                     action = f"seek-{index}" if track["can_seek"] else None
                     captions.append(label(lines[index], box, args.colour if active else args.dim,
                                           emphasis(font) if active else font, align, action))
-    return ([entry for entry in card if entry], controls, [entry for entry in captions if entry])
+    return ([entry for entry in card if entry], controls, [entry for entry in captions if entry], progress)
 
 
 def desktop_font():
@@ -165,10 +181,8 @@ def emphasis(font):
     return f"{font} Bold"
 
 
-def player_request(socket, player, command="status", offset_us=None):
-    action = {"type": command}
-    if offset_us is not None:
-        action["offset_us"] = offset_us
+def player_request(socket, player, command="status", **values):
+    action = {"type": command, **values}
     reply = exchange(socket, "media_player", {"player": player, "action": action})
     if command == "status" and isinstance(reply, dict) and "MediaPlayer" in reply:
         return reply["MediaPlayer"]
@@ -200,7 +214,9 @@ def show_player(args, provider, actions, state):
     if args.style == "glass":
         groups[f"{args.group}-controls"] = (21, 170, [])
         groups[f"{args.group}-lyrics"] = (22, 260, [])
+        groups[f"{args.group}-progress"] = (21, 170, [])
     generation, player, track, prefix = None, None, None, ""
+    last_progress = None
     status_error = None
     socket = args.socket or socket_path()
     with subprocess.Popen(watch, stdout=subprocess.PIPE) as watcher, selectors.DefaultSelector() as events:
@@ -233,6 +249,18 @@ def show_player(args, provider, actions, state):
                     if previous != layers:
                         install_group(command, group, layers, order, enter)
                         groups[group] = order, enter, layers
+                if args.style == "glass" and stacks[-1]:
+                    progress = round(min(1, max(0, (track["position_us"] or 0) / track["duration_us"])), 4)
+                    if (generation, progress) != last_progress:
+                        reply = exchange(socket, "layer_inputs", {
+                            "group": f"{args.group}-progress", "output": args.output,
+                            "data": [progress, 0, 0, 0],
+                        })
+                        if reply != "Ok":
+                            raise ValueError("Unexpected response to player progress update")
+                        last_progress = generation, progress
+                else:
+                    last_progress = None
                 if not events.select(.30 if track and track["state"] == "playing" else .75):
                     continue
                 chunk = os.read(watcher.stdout.fileno(), 4096)
@@ -242,18 +270,27 @@ def show_player(args, provider, actions, state):
                     break
                 *complete, pending = (pending + chunk).split(b"\n")
                 for line in complete:
-                    action = json.loads(line)["action"]
+                    event = json.loads(line)
+                    action = event["action"]
                     if not player or not action.startswith(prefix):
                         continue
                     action = action[len(prefix):]
                     try:
                         if action in actions:
                             player_request(socket, player, action)
+                        elif action == "scrub" and track["duration_us"]:
+                            fraction = min(1, max(0, event["position"][0]))
+                            position = round(fraction * track["duration_us"])
+                            seek_position(socket, player, track, position)
+                        elif action == "shuffle" and track.get("shuffle") is not None:
+                            player_request(socket, player, "shuffle", enabled=not track["shuffle"])
+                        elif action == "repeat" and track.get("repeat") is not None:
+                            next_mode = {"off": "playlist", "playlist": "track", "track": "off"}
+                            player_request(socket, player, "repeat", mode=next_mode[track["repeat"]])
                         elif action.startswith("seek-") and (index := action[5:]).isascii() and index.isdecimal():
                             index = int(index)
                             if 0 <= index < len(when):
-                                delta = round(when[index] * 1_000_000) - (track["position_us"] or 0)
-                                player_request(socket, player, "seek", delta)
+                                seek_position(socket, player, track, round(when[index] * 1_000_000))
                     except (OSError, ValueError) as error:
                         print(f"player-morph: {error}", file=sys.stderr)
         finally:
@@ -267,12 +304,23 @@ def show_player(args, provider, actions, state):
                         pass
 
 
+def seek_position(socket, player, track, position):
+    if track["track_id"]:
+        player_request(socket, player, "seek-to", position_us=position, track_id=track["track_id"])
+    else:
+        player_request(socket, player, "seek", offset_us=position - (track["position_us"] or 0))
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--player")
     cli.add_argument("-o", "--output")
     cli.add_argument("--socket", type=Path)
     cli.add_argument("--style", choices=("glass", "retro"), default="glass")
+    cli.add_argument("--progress", action=argparse.BooleanOptionalAction, default=True,
+                     help="Show the glass player's seek bar")
+    cli.add_argument("--extended-controls", action=argparse.BooleanOptionalAction, default=True,
+                     help="Show shuffle and repeat when the player exposes them")
     cli.add_argument("--lyrics-mode", choices=("scroll", "focus", "stack", "off"),
                      default="scroll", help="Use scrolling context, one line, three centered lines, or hide lyrics")
     lyric_source = cli.add_mutually_exclusive_group()

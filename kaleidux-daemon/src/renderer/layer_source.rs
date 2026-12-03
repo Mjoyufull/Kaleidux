@@ -11,6 +11,7 @@ use std::path::Path;
 const MAX_SHADER_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_LAYER_TEXTURE_BYTES: usize = 96 * 1024 * 1024;
 const FRAME: &str = include_str!("../shaders/layers/frame.wgsl");
+const UNIFORMS: &str = include_str!("../shaders/layers/uniforms.wgsl");
 const SAMPLE: &str = include_str!("../shaders/layers/sample.wgsl");
 pub(super) const HEART: &str = include_str!("../shaders/layers/heart.wgsl");
 
@@ -30,11 +31,14 @@ pub(crate) struct PreparedLayer {
     pub(crate) fragment_only: bool,
     pub(crate) assets: [Option<image::RgbaImage>; 4],
     pub(crate) rectangle: Option<[f32; 4]>,
+    pub(crate) particle_count: u32,
+    pub(crate) additive: bool,
     pub(super) actions: [Option<String>; 4],
     pub(super) track_pointer: bool,
     pub(super) track_audio: bool,
     pub(super) track_cursor: bool,
     pub(super) track_date: bool,
+    pub(super) track_power: bool,
 }
 
 impl PreparedLayer {
@@ -244,6 +248,7 @@ fn prepare_layer_in(
         && is_fragment_file(shader_path);
     let mut assets = [None, None, None, None];
     let mut rectangle = layout_rectangle;
+    let mut additive = false;
     let mut actions = [None, None, None, None];
     let cursor_effect = stage == LayerStage::Filter
         && (matches!(name, "pan" | "auto-pan" | "parallax") || name.starts_with("parallax="));
@@ -270,6 +275,13 @@ fn prepare_layer_in(
             .context("Expected layer option key=value")?;
         match key {
             "rect" if stage == LayerStage::Morph => rectangle = Some(parse_rectangle(value)?),
+            "blend" if stage != LayerStage::Filter => {
+                additive = match value {
+                    "alpha" => false,
+                    "additive" => true,
+                    _ => anyhow::bail!("Use blend=alpha or blend=additive"),
+                };
+            }
             "pointer" => {
                 track_pointer = value.parse().context("Use pointer=true or pointer=false")?
             }
@@ -399,6 +411,7 @@ fn prepare_layer_in(
     let track_audio = uses_audio(&body);
     let track_cursor = uses_cursor(&body);
     let track_date = uses_date(&body);
+    let track_power = uses_power(&body);
     let body = if cursor_effect {
         format!(
             "const CURSOR_STRENGTH: f32 = {intensity:.8};\nconst USE_DEPTH: bool = {};\n{body}",
@@ -427,11 +440,14 @@ fn prepare_layer_in(
         fragment_only,
         assets,
         rectangle,
+        particle_count: 0,
+        additive,
         actions,
         track_pointer,
         track_audio,
         track_cursor,
         track_date,
+        track_power,
     })
 }
 
@@ -449,12 +465,58 @@ pub(crate) fn prepare_bitmap_layer(
         fragment_only: false,
         assets: [Some(bitmap), None, None, None],
         rectangle,
+        particle_count: 0,
+        additive: false,
         actions: Default::default(),
         track_pointer: false,
         track_audio: false,
-        track_cursor: false,
-        track_date: false,
+        track_cursor: uses_cursor(body),
+        track_date: uses_date(body),
+        track_power: uses_power(body),
     })
+}
+
+pub(crate) fn prepare_scene_label(
+    text: &str,
+    font: &str,
+    colour: &str,
+    rect: [f32; 4],
+) -> Result<PreparedLayer> {
+    let bitmap = super::layer_bitmap::label(text, font, colour)?;
+    let fit = include_str!("../shaders/layers/bitmap-fit.wgsl");
+    let body = format!(
+        "const BITMAP_FIT: u32 = 1u;\nconst BITMAP_LEFT: bool = false;\nconst BITMAP_RADIUS: f32 = 0.0;\n{fit}"
+    );
+    prepare_bitmap_layer("Workshop text".into(), bitmap, Some(rect), &body)
+}
+
+pub(crate) fn prepare_particle_layer(
+    name: String,
+    bitmap: image::RgbaImage,
+    body: &str,
+    count: u32,
+) -> Result<PreparedLayer> {
+    let source = format!("{UNIFORMS}\n{body}");
+    validate_abi(LayerStage::Wallpaper, &source, false, true)?;
+    Ok(PreparedLayer {
+        name,
+        source,
+        fragment_only: false,
+        assets: [Some(bitmap), None, None, None],
+        rectangle: None,
+        particle_count: count,
+        additive: false,
+        actions: Default::default(),
+        track_pointer: false,
+        track_audio: uses_audio(body),
+        track_cursor: uses_cursor(body),
+        track_date: false,
+        track_power: uses_power(body),
+    })
+}
+
+pub(super) fn uses_power(source: &str) -> bool {
+    source.contains("frame.power") || source.contains("kldPower")
 }
 
 pub(super) fn uses_audio(source: &str) -> bool {
@@ -550,8 +612,8 @@ fn layout_cells(layout: &MorphLayout, count: usize) -> Result<Vec<[f32; 4]>> {
 
 pub(super) fn assemble(stage: LayerStage, body: &str) -> String {
     match stage {
-        LayerStage::Filter => [FRAME, SAMPLE, body].join("\n"),
-        LayerStage::Morph | LayerStage::Wallpaper => [FRAME, body].join("\n"),
+        LayerStage::Filter => [UNIFORMS, FRAME, SAMPLE, body].join("\n"),
+        LayerStage::Morph | LayerStage::Wallpaper => [UNIFORMS, FRAME, body].join("\n"),
     }
 }
 
@@ -647,11 +709,25 @@ fn read_body(stage: LayerStage, name: &str) -> Result<String> {
         (LayerStage::Morph, "lightning") => {
             return Ok(include_str!("../shaders/layers/lightning.wgsl").into());
         }
+        (LayerStage::Morph, "battery") => {
+            return Ok(include_str!("../shaders/layers/battery.wgsl").into());
+        }
         (LayerStage::Morph, "heart") => return Ok(HEART.into()),
         (
             LayerStage::Morph,
-            "glass-panel" | "glass-lyrics" | "glass-prev" | "glass-play" | "glass-pause"
-            | "glass-next" | "glass-shade",
+            "glass-panel"
+            | "glass-lyrics"
+            | "glass-prev"
+            | "glass-play"
+            | "glass-pause"
+            | "glass-next"
+            | "glass-shade"
+            | "glass-progress"
+            | "glass-shuffle"
+            | "glass-shuffle-active"
+            | "glass-repeat"
+            | "glass-repeat-active"
+            | "glass-repeat-track",
         ) => {
             let role = match name {
                 "glass-panel" => 0,
@@ -660,10 +736,17 @@ fn read_body(stage: LayerStage, name: &str) -> Result<String> {
                 "glass-play" => 3,
                 "glass-pause" => 4,
                 "glass-next" => 5,
-                _ => 6,
+                "glass-shade" => 6,
+                "glass-progress" => 7,
+                "glass-shuffle" | "glass-shuffle-active" => 8,
+                _ => 9,
             };
             let glass = include_str!("../shaders/layers/glass.wgsl");
-            return Ok(format!("const GLASS_ROLE: u32 = {role}u;\n{glass}"));
+            let active = name.ends_with("-active") || name == "glass-repeat-track";
+            return Ok(format!(
+                "const GLASS_ROLE: u32 = {role}u;\nconst GLASS_ACTIVE: bool = {active};\nconst REPEAT_TRACK: bool = {};\n{glass}",
+                name == "glass-repeat-track"
+            ));
         }
         (LayerStage::Morph, "pointer") => {
             return Ok("fn layer(uv: vec2<f32>) -> vec4<f32> { return vec4<f32>(0.0); }".into());

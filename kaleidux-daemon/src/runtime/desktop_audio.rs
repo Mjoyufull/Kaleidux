@@ -106,8 +106,9 @@ fn capture(source: &str, commands: &CommandSender, stop: &AtomicBool) -> Result<
     gst::init().context("Initialize GStreamer for desktop audio")?;
     let pipeline = gst::parse::launch(
         "pulsesrc name=capture client-name=Kaleidux buffer-time=80000 latency-time=25000 \
-         ! audioconvert ! audioresample ! audio/x-raw,rate=22050,channels=1 \
-         ! spectrum bands=64 interval=50000000 threshold=-70 ! fakesink sync=false",
+         ! audioconvert ! audioresample ! audio/x-raw,format=F32LE,rate=22050,channels=1 \
+         ! spectrum bands=64 interval=50000000 threshold=-70 \
+         ! appsink name=waveform max-buffers=1 drop=true sync=false",
     )?
     .downcast::<gst::Pipeline>()
     .map_err(|_| anyhow::anyhow!("Invalid desktop audio pipeline"))?;
@@ -116,16 +117,26 @@ fn capture(source: &str, commands: &CommandSender, stop: &AtomicBool) -> Result<
         .context("Missing desktop audio source")?
         .set_property("device", source);
     let bus = pipeline.bus().context("Missing desktop audio bus")?;
+    let waveform = pipeline
+        .by_name("waveform")
+        .context("Missing desktop waveform stream")?
+        .downcast::<gstreamer_app::AppSink>()
+        .map_err(|_| anyhow::anyhow!("Invalid waveform sink"))?;
     let playback = pipeline.set_state(gst::State::Playing);
     let result = match playback {
-        Ok(_) => collect_spectrum(&bus, commands, stop),
+        Ok(_) => collect_spectrum(&bus, &waveform, commands, stop),
         Err(error) => Err(error.into()),
     };
     let _ = pipeline.set_state(gst::State::Null);
     result
 }
 
-fn collect_spectrum(bus: &gst::Bus, commands: &CommandSender, stop: &AtomicBool) -> Result<()> {
+fn collect_spectrum(
+    bus: &gst::Bus,
+    waveform: &gstreamer_app::AppSink,
+    commands: &CommandSender,
+    stop: &AtomicBool,
+) -> Result<()> {
     let mut last = None;
     let mut reply: Option<oneshot::Receiver<Response>> = None;
     while !stop.load(Ordering::Acquire) {
@@ -156,14 +167,21 @@ fn collect_spectrum(bus: &gst::Bus, commands: &CommandSender, stop: &AtomicBool)
         for (band, db) in values.iter_mut().zip(list.as_slice()) {
             *band = ((db.get::<f32>().unwrap_or(-70.0) + 65.0) / 65.0).clamp(0.0, 1.0);
         }
-        if last.is_some_and(|last: [f32; BANDS]| {
-            last.iter().zip(values).all(|(a, b)| (a - b).abs() < 0.015)
-        }) {
+        let waveform = latest_waveform(waveform);
+        let silent = waveform
+            .as_ref()
+            .is_none_or(|samples| samples.iter().all(|sample| sample.abs() < 0.005));
+        if silent
+            && last.is_some_and(|last: [f32; BANDS]| {
+                last.iter().zip(values).all(|(a, b)| (a - b).abs() < 0.015)
+            })
+        {
             continue;
         }
         let request = Request::LayerInputs(LayerInputs {
             output: Some("all".into()),
             audio: Some(values.to_vec()),
+            waveform,
             ..Default::default()
         });
         let (sender, receiver) = oneshot::channel();
@@ -177,6 +195,27 @@ fn collect_spectrum(bus: &gst::Bus, commands: &CommandSender, stop: &AtomicBool)
         }
     }
     Ok(())
+}
+
+fn latest_waveform(sink: &gstreamer_app::AppSink) -> Option<Vec<f32>> {
+    let sample = sink.try_pull_sample(gst::ClockTime::ZERO)?;
+    let buffer = sample.buffer()?;
+    let map = buffer.map_readable().ok()?;
+    let samples = map.as_slice().as_chunks::<4>().0;
+    let start = samples.len().saturating_sub(512);
+    Some(
+        samples[start..]
+            .iter()
+            .map(|bytes| {
+                let sample = f32::from_le_bytes(*bytes);
+                if sample.is_finite() {
+                    sample.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                }
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]

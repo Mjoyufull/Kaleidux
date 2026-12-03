@@ -18,6 +18,16 @@ pub enum MediaPlayerAction {
     Stop,
     Next,
     Previous,
+    Shuffle {
+        enabled: bool,
+    },
+    Repeat {
+        mode: RepeatMode,
+    },
+    SeekTo {
+        position_us: i64,
+        track_id: Option<String>,
+    },
     Seek {
         offset_us: i64,
     },
@@ -33,6 +43,12 @@ pub enum PlaybackState {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct MediaPlayerStatus {
+    #[serde(default)]
+    pub shuffle: Option<bool>,
+    #[serde(default)]
+    pub repeat: Option<RepeatMode>,
+    #[serde(default)]
+    pub rate: Option<f64>,
     pub player: String,
     pub state: PlaybackState,
     pub track_id: Option<String>,
@@ -48,4 +64,12 @@ pub struct MediaPlayerStatus {
     pub can_next: bool,
     pub can_previous: bool,
     pub can_seek: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepeatMode {
+    Off,
+    Track,
+    Playlist,
 }

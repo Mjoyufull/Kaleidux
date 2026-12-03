@@ -91,12 +91,18 @@ pub struct OutputLayers {
 #[serde(deny_unknown_fields)]
 pub struct LayerInputs {
     pub output: Option<String>,
+    /// Send data and controls exclusively to one named morph group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     /// Normalized x/y from the top left, followed by primary/secondary button state.
     pub pointer: Option<[f32; 4]>,
     /// False when the cursor leaves. Supplying coordinates alone marks it active.
     pub pointer_active: Option<bool>,
     /// Up to 64 normalized spectrum bands, from low to high frequency.
     pub audio: Option<Vec<f32>>,
+    /// Up to 512 recent mono samples in -1..=1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waveform: Option<Vec<f32>>,
     pub data: Option<[f32; 4]>,
     /// Additional shader data. Up to 32 values, padded with zeros when provided.
     pub controls: Option<Vec<f32>>,

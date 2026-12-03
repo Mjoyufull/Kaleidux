@@ -28,6 +28,7 @@ pub(super) struct Layers {
     love: Option<LoveMark>,
     love_pipeline: Option<LayerPipelines>,
     signals: Signals,
+    waveform: Option<Box<[u8; 512]>>,
     date_override: Option<[f32; 4]>,
     cursor: CursorMotion,
     paused_at: Option<Instant>,
@@ -63,9 +64,10 @@ pub(super) struct Signals {
     pointer: [f32; 4],
     data: [f32; 4],
     date: [f32; 4],
-    audio: [[f32; 4]; 16],
+    pub(super) audio: [[f32; 4]; 16],
     controls: [[f32; 4]; 8],
     cursor: [f32; 4],
+    power: [f32; 4],
 }
 
 impl Default for Signals {
@@ -77,6 +79,7 @@ impl Default for Signals {
             audio: [[0.0; 4]; 16],
             controls: [[0.0; 4]; 8],
             cursor: [0.5, 0.5, 0.0, 0.0],
+            power: [-1.0, -1.0, 0.0, 0.0],
         }
     }
 }
@@ -184,8 +187,9 @@ impl Layers {
         destination: &wgpu::TextureView,
         size: [u32; 2],
         now: Instant,
-        progress: f32,
+        placement: super::layout::LayerPlacement,
     ) {
+        let progress = placement.progress;
         let animation_time = self.paused_at.unwrap_or(now);
         if self.paused_at.is_none() && self.uses_cursor() {
             self.signals.cursor = self.cursor.update(now);
@@ -202,14 +206,24 @@ impl Layers {
             let frame = layer_frame(size, wallpaper, animation_time, progress, signals);
             let intermediate = self.filter_targets.is_some();
             if let Some(feedback) = &mut wallpaper.feedback {
-                feedback.render(ctx, encoder, target, frame, wallpaper.fps, intermediate);
+                feedback.render(
+                    ctx,
+                    encoder,
+                    target,
+                    frame,
+                    wallpaper.fps,
+                    intermediate,
+                    self.waveform.as_deref(),
+                );
             } else {
                 wallpaper.write_frame(ctx, frame);
                 draw_wallpaper(encoder, target, size, wallpaper, intermediate);
             }
         }
         if let (Some(filters), Some(targets)) = (self.filters.active_mut(), &self.filter_targets) {
-            let frame = layer_frame(size, filters, animation_time, progress, signals);
+            let mut frame = layer_frame(size, filters, animation_time, progress, signals);
+            frame.content_rect = placement.rect;
+            frame.content_uv = placement.uv;
             filters.write_frame(ctx, frame);
             targets.render(ctx, encoder, destination, filters);
         }
@@ -316,7 +330,14 @@ fn draw_wallpaper(
         if let Some(rect) = wallpaper.rectangles[index] {
             set_rectangle(&mut pass, size, rect);
         }
-        draw(&mut pass, pipeline, &wallpaper.morph_bindings[index]);
+        let particles = wallpaper.particle_counts[index];
+        if particles == 0 {
+            draw(&mut pass, pipeline, &wallpaper.morph_bindings[index]);
+        } else {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &wallpaper.morph_bindings[index], &[]);
+            pass.draw(0..6, 0..particles);
+        }
     }
 }
 
@@ -340,6 +361,12 @@ fn layer_frame(
     progress: f32,
     mut signals: Signals,
 ) -> LayerFrame {
+    if let Some(data) = layers.local_data {
+        signals.data = data;
+    }
+    if let Some(controls) = layers.local_controls {
+        signals.controls = controls;
+    }
     if !layers.uses_date {
         signals.date = [0.0; 4];
     }
@@ -354,6 +381,8 @@ fn layer_frame(
         params: [0.0; 4],
         timing: [0.0; 4],
         signals,
+        content_rect: [0.0, 0.0, 1.0, 1.0],
+        content_uv: [1.0, 1.0, 0.0, 0.0],
     }
 }
 
@@ -514,9 +543,17 @@ impl super::Renderer {
             stack.start_entry(presentation.enter_ms);
         }
         if let Some(group) = group {
-            self.layers
+            let previous = self
+                .layers
                 .morph_groups
-                .retain(|(_, name), _| name != group);
+                .keys()
+                .find(|(_, name)| name == group)
+                .cloned()
+                .and_then(|key| self.layers.morph_groups.remove(&key));
+            if let Some((next, previous)) = next.as_mut().zip(previous) {
+                next.local_data = previous.local_data;
+                next.local_controls = previous.local_controls;
+            }
             if let Some(stack) = next {
                 self.layers
                     .morph_groups
@@ -603,6 +640,23 @@ impl super::Renderer {
 
     pub(crate) fn apply_layer_inputs(&mut self, inputs: &LayerInputs) {
         let signals = self.layers.signals.apply(inputs);
+        if let Some(samples) = &inputs.waveform {
+            let mut waveform = [128; 512];
+            for (value, sample) in waveform.iter_mut().zip(samples) {
+                *value = ((*sample * 0.5 + 0.5) * 255.0).round() as u8;
+            }
+            if self.layers.waveform.as_deref() != Some(&waveform) {
+                **self
+                    .layers
+                    .waveform
+                    .get_or_insert_with(|| Box::new([128; 512])) = waveform;
+                self.needs_redraw |= self
+                    .layers
+                    .wallpaper
+                    .as_ref()
+                    .is_some_and(|layer| layer.uses_audio);
+            }
+        }
         if inputs.date.is_some() || inputs.live_date {
             let previous = std::mem::replace(&mut self.layers.date_override, inputs.date);
             self.needs_redraw |= previous != inputs.date && self.layers.uses_date();
@@ -615,6 +669,36 @@ impl super::Renderer {
         if signals != self.layers.signals {
             self.layers.signals = signals;
             self.needs_redraw |= self.layers.requires_composition();
+        }
+    }
+
+    pub(crate) fn has_morph_group(&self, group: &str) -> bool {
+        self.layers
+            .morph_groups
+            .keys()
+            .any(|(_, name)| name == group)
+    }
+
+    pub(crate) fn apply_morph_group_inputs(&mut self, group: &str, inputs: &LayerInputs) {
+        let Some((_, stack)) = self
+            .layers
+            .morph_groups
+            .iter_mut()
+            .find(|((_, name), _)| name == group)
+        else {
+            return;
+        };
+        if let Some(data) = inputs.data {
+            self.needs_redraw |= stack.local_data != Some(data);
+            stack.local_data = Some(data);
+        }
+        if let Some(values) = &inputs.controls {
+            let mut controls = [[0.0; 4]; 8];
+            for (index, value) in values.iter().copied().enumerate() {
+                controls[index / 4][index % 4] = value;
+            }
+            self.needs_redraw |= stack.local_controls != Some(controls);
+            stack.local_controls = Some(controls);
         }
     }
 
@@ -649,6 +733,25 @@ impl super::Renderer {
         .chain(self.layers.morph_groups.values())
         .flat_map(|stack| stack.pointer_regions.iter().copied())
         .chain(self.composed_heart_bounds())
+    }
+
+    pub(crate) fn uses_battery(&self) -> bool {
+        self.layers.active_stacks().any(|stack| stack.uses_power)
+    }
+
+    pub(crate) fn apply_power(&mut self, status: kaleidux_common::PowerStatus) {
+        let power = [
+            status
+                .battery_percent
+                .map_or(-1.0, |percent| (percent / 100.0) as f32),
+            status.on_battery.map_or(-1.0, f32::from),
+            0.0,
+            0.0,
+        ];
+        if self.layers.signals.power != power {
+            self.layers.signals.power = power;
+            self.needs_redraw = true;
+        }
     }
 
     pub(crate) fn uses_desktop_audio(&self) -> bool {

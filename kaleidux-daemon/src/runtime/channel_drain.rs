@@ -43,6 +43,7 @@ fn trace_video_drain_enabled() -> bool {
 impl MainLoopContext {
     /// Process scheduled changes from MonitorManager::tick().
     pub fn process_scheduled(&mut self, loop_start: Instant) {
+        self.apply_battery_policy(loop_start);
         if !self.monitor_manager.tick_due(loop_start) {
             return;
         }

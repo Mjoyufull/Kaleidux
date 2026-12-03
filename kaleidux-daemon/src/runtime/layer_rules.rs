@@ -94,12 +94,38 @@ fn find_rule(
     find_rule_stack(rules, source, stage).map(|(rule, layers)| LayerSelection {
         output: Some(output.to_owned()),
         stage,
-        layers: layers.clone(),
+        layers: layers
+            .iter()
+            .map(|layer| resolve_layer_for_source(layer, source, stage))
+            .collect(),
         fps: rule.fps,
         group: None,
         layout: None,
         presentation: Default::default(),
     })
+}
+
+fn resolve_layer_for_source(layer: &str, source: &Path, stage: LayerStage) -> String {
+    let (name, options) = layer.split_once('|').unwrap_or((layer, ""));
+    if stage != LayerStage::Filter || name != "parallax=auto" {
+        return layer.to_owned();
+    }
+    let map = source.with_extension("depth.png");
+    let name = if source != map && map.is_file() {
+        format!("parallax={}", map.display())
+    } else {
+        "parallax".into()
+    };
+    if options.is_empty() {
+        name
+    } else {
+        format!("{name}|{options}")
+    }
+}
+
+pub(crate) fn is_depth_sidecar(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.as_encoded_bytes().ends_with(b".depth.png"))
 }
 
 fn find_rule_stack<'a>(

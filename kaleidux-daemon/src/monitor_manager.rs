@@ -38,6 +38,7 @@ pub struct MonitorManager {
     cache: Arc<FileCache>,                              // Shared cache instance for all queues
     metrics: Option<Arc<PerformanceMetrics>>,           // Shared metrics instance
     preview_active: bool,
+    battery_paused: bool,
     manual_paused: bool,             // Global manual pause state
     pause_reasons: BTreeSet<String>, // Named pause reasons (inhibitors)
     power_suspended: bool,           // Automatic pause while every compositor output is powered off
@@ -50,6 +51,10 @@ pub struct MonitorManager {
 }
 
 impl MonitorManager {
+    pub(crate) fn battery_policy(&self) -> Option<crate::runtime::battery::BatteryPolicy> {
+        self.config.global.battery
+    }
+
     pub(crate) fn layer_rules(&self) -> &[crate::runtime::layer_rules::LayerRule] {
         &self.config.global.layer_rules
     }

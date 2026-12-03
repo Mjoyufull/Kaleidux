@@ -28,7 +28,7 @@ mod mpris {
     use gio::{Cancellable, DBusCallFlags, DBusConnection};
     use glib::variant::{FromVariant, ObjectPath, StaticVariantType, ToVariant};
     use glib::{Variant, VariantTy};
-    use kaleidux_common::{MediaPlayerAction, MediaPlayerStatus, PlaybackState};
+    use kaleidux_common::{MediaPlayerAction, MediaPlayerStatus, PlaybackState, RepeatMode};
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -207,7 +207,46 @@ mod mpris {
             }
             action => action,
         };
-        let (name, _, _) = selected.context("No matching desktop player")?;
+        let (name, state, properties) = selected.context("No matching desktop player")?;
+        let current = status(name, state, &properties);
+        let setting = match action {
+            MediaPlayerAction::Shuffle { enabled } => {
+                anyhow::ensure!(
+                    current.shuffle.is_some(),
+                    "Desktop player does not expose shuffle"
+                );
+                Some(("Shuffle", enabled.to_variant()))
+            }
+            MediaPlayerAction::Repeat { mode } => {
+                anyhow::ensure!(
+                    current.repeat.is_some(),
+                    "Desktop player does not expose repeat"
+                );
+                let mode = match mode {
+                    RepeatMode::Off => "None",
+                    RepeatMode::Track => "Track",
+                    RepeatMode::Playlist => "Playlist",
+                };
+                Some(("LoopStatus", mode.to_variant()))
+            }
+            _ => None,
+        };
+        if let Some((property, value)) = setting {
+            connection
+                .call_sync(
+                    Some(name),
+                    OBJECT,
+                    PROPERTIES_INTERFACE,
+                    "Set",
+                    Some(&(PLAYER_INTERFACE, property, value).to_variant()),
+                    Some(VariantTy::UNIT),
+                    DBusCallFlags::NO_AUTO_START,
+                    CALL_TIMEOUT_MS,
+                    Some(cancel),
+                )
+                .context("Desktop player rejected the setting")?;
+            return Ok(Response::Ok);
+        }
         let (method, parameters) = match action {
             MediaPlayerAction::Play => ("Play", None),
             MediaPlayerAction::Pause => ("Pause", None),
@@ -216,7 +255,28 @@ mod mpris {
             MediaPlayerAction::Next => ("Next", None),
             MediaPlayerAction::Previous => ("Previous", None),
             MediaPlayerAction::Seek { offset_us } => ("Seek", Some((offset_us,).to_variant())),
-            MediaPlayerAction::Status => unreachable!("status handled above"),
+            MediaPlayerAction::SeekTo {
+                position_us,
+                track_id,
+            } => {
+                anyhow::ensure!(current.can_seek, "Desktop player cannot seek");
+                let live_id = current
+                    .track_id
+                    .as_deref()
+                    .context("Desktop player did not report a track ID")?;
+                anyhow::ensure!(
+                    track_id.as_deref().is_none_or(|id| id == live_id),
+                    "Desktop player track changed"
+                );
+                let track = ObjectPath::try_from(live_id)?;
+                let position_us = position_us.clamp(0, current.duration_us.unwrap_or(i64::MAX));
+                ("SetPosition", Some((track, position_us).to_variant()))
+            }
+            MediaPlayerAction::Status
+            | MediaPlayerAction::Shuffle { .. }
+            | MediaPlayerAction::Repeat { .. } => {
+                unreachable!("status and settings handled above")
+            }
         };
         connection
             .call_sync(
@@ -259,6 +319,20 @@ mod mpris {
         let can_control = read::<bool>(properties, "CanControl").unwrap_or(false);
         let supports = |key| can_control && read::<bool>(properties, key).unwrap_or(false);
         MediaPlayerStatus {
+            shuffle: can_control
+                .then(|| read::<bool>(properties, "Shuffle"))
+                .flatten(),
+            repeat: if can_control {
+                match read::<String>(properties, "LoopStatus").as_deref() {
+                    Some("None") => Some(RepeatMode::Off),
+                    Some("Track") => Some(RepeatMode::Track),
+                    Some("Playlist") => Some(RepeatMode::Playlist),
+                    _ => None,
+                }
+            } else {
+                None
+            },
+            rate: read::<f64>(properties, "Rate").filter(|rate| rate.is_finite() && *rate > 0.0),
             player: name.to_owned(),
             state,
             track_id: read::<ObjectPath>(&metadata, "mpris:trackid").map(|id| bounded_text(&id)),

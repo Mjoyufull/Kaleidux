@@ -19,14 +19,14 @@ pub(super) struct CanvasPlayer {
 #[derive(Clone, Copy)]
 pub(crate) enum CanvasSource {
     Gif(super::gif::GifOptions),
-    Web,
+    Web { volume: u8 },
 }
 
 impl CanvasSource {
     pub(super) fn backend(self) -> VideoBackendKind {
         match self {
             Self::Gif(_) => VideoBackendKind::Gif,
-            Self::Web => VideoBackendKind::Web,
+            Self::Web { .. } => VideoBackendKind::Web,
         }
     }
 }
@@ -47,6 +47,14 @@ pub(super) struct WebInputs {
     pub pointer_edges: std::collections::VecDeque<[f32; 4]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio: Option<Vec<f32>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pointer_active: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wheel: Option<[f32; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volume: Option<u8>,
+    #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
+    pub properties: serde_json::Map<String, serde_json::Value>,
 }
 
 #[cfg(feature = "wallpaper-web")]
@@ -80,7 +88,13 @@ impl FrameStream {
     pub(super) fn take_web_inputs(&self) -> Option<WebInputs> {
         let mut state = self.clock.state.lock();
         let pending = &mut state.web_inputs;
-        if pending.pointer.is_none() && pending.audio.is_none() && pending.pointer_edges.is_empty()
+        if pending.pointer.is_none()
+            && pending.audio.is_none()
+            && pending.pointer_edges.is_empty()
+            && pending.pointer_active.is_none()
+            && pending.wheel.is_none()
+            && pending.volume.is_none()
+            && pending.properties.is_empty()
         {
             None
         } else {
@@ -98,9 +112,12 @@ impl FrameStream {
             if state.paused != notified_paused {
                 return WebWake::Paused(state.paused);
             }
-            if state.paused {
+            if state.paused
+                && state.web_inputs.volume.is_none()
+                && state.web_inputs.properties.is_empty()
+            {
                 self.clock.changed.wait(&mut state);
-            } else if remaining.is_zero() {
+            } else if state.paused || remaining.is_zero() {
                 return WebWake::Frame;
             } else {
                 let started = Instant::now();
@@ -124,6 +141,10 @@ struct Playback {
     web_inputs: WebInputs,
     #[cfg(feature = "wallpaper-web")]
     web_buttons: [bool; 2],
+    #[cfg(feature = "wallpaper-web")]
+    web_overrides: serde_json::Map<String, serde_json::Value>,
+    #[cfg(feature = "wallpaper-web")]
+    web_volume: u8,
 }
 
 impl CanvasPlayer {
@@ -138,6 +159,11 @@ impl CanvasPlayer {
         event_sender: tokio::sync::mpsc::Sender<PlayerEvent>,
     ) -> Result<Self> {
         let (send, receive) = mpsc::sync_channel(1);
+        #[cfg(feature = "wallpaper-web")]
+        let web_volume = match kind {
+            CanvasSource::Web { volume } => volume,
+            _ => 0,
+        };
         let control = Arc::new(Clock {
             state: Mutex::new(Playback {
                 paused: true,
@@ -146,6 +172,10 @@ impl CanvasPlayer {
                 web_inputs: WebInputs::default(),
                 #[cfg(feature = "wallpaper-web")]
                 web_buttons: [false; 2],
+                #[cfg(feature = "wallpaper-web")]
+                web_overrides: Default::default(),
+                #[cfg(feature = "wallpaper-web")]
+                web_volume,
             }),
             changed: Condvar::new(),
             position_ns: AtomicU64::new(0),
@@ -164,7 +194,9 @@ impl CanvasPlayer {
                     CanvasSource::Gif(settings) => {
                         super::gif::decode(&path, settings, session, &mut stream)
                     }
-                    CanvasSource::Web => super::web::run(&path, session, size, fps, &mut stream),
+                    CanvasSource::Web { volume } => {
+                        super::web::run(&path, session, size, fps, volume, &mut stream)
+                    }
                 };
                 if let Err(error) = result {
                     if let Some(send) = stream.first.take() {
@@ -212,6 +244,12 @@ impl CanvasPlayer {
     #[cfg(feature = "wallpaper-web")]
     pub(super) fn apply_web_inputs(&self, input: &kaleidux_common::LayerInputs) {
         let mut state = self.control.state.lock();
+        if let Some(active) = input.pointer_active {
+            state.web_inputs.pointer_active = Some(active);
+            if !active {
+                state.web_buttons = [false; 2];
+            }
+        }
         if let Some(pointer) = input.pointer {
             let buttons = [pointer[2] > 0.5, pointer[3] > 0.5];
             if state.web_buttons != buttons {
@@ -231,6 +269,47 @@ impl CanvasPlayer {
                 None => state.web_inputs.audio = Some(audio.clone()),
             }
         }
+    }
+
+    #[cfg(feature = "wallpaper-web")]
+    pub(super) fn web_wheel(&self, [x, y]: [f32; 2], delta: f32) {
+        let mut state = self.control.state.lock();
+        let combined = state
+            .web_inputs
+            .wheel
+            .map_or(delta, |wheel| wheel[2] + delta);
+        state.web_inputs.wheel = Some([x, y, combined.clamp(-960.0, 960.0)]);
+    }
+
+    #[cfg(feature = "wallpaper-web")]
+    pub(super) fn web_state(&self, output: String) -> kaleidux_common::WebState {
+        let state = self.control.state.lock();
+        kaleidux_common::WebState {
+            output,
+            properties: state.web_overrides.clone(),
+            volume: state.web_volume,
+        }
+    }
+
+    #[cfg(feature = "wallpaper-web")]
+    pub(super) fn apply_web_state(
+        &self,
+        properties: &serde_json::Map<String, serde_json::Value>,
+        volume: Option<u8>,
+    ) {
+        let mut state = self.control.state.lock();
+        for (name, value) in properties {
+            state.web_overrides.insert(name.clone(), value.clone());
+            state
+                .web_inputs
+                .properties
+                .insert(name.clone(), value.clone());
+        }
+        if let Some(volume) = volume {
+            state.web_volume = volume;
+            state.web_inputs.volume = Some(volume);
+        }
+        self.control.changed.notify_one();
     }
 
     pub(super) fn paused(&self) -> bool {

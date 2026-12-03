@@ -352,7 +352,7 @@ pub async fn run(
         ctx.sync_love_buttons(false, loop_start);
         callback_flush_needed |= backend.sync_love_surfaces(&ctx, &qh, loop_start);
         ctx.sync_desktop_audio();
-        callback_flush_needed |= backend.sync_morph_input_regions(&ctx.renderers, &qh);
+        callback_flush_needed |= backend.sync_morph_input_regions(&ctx, &qh);
         ctx.mark_due_layer_redraws(Instant::now());
         {
             for (name, renderer) in &ctx.renderers {

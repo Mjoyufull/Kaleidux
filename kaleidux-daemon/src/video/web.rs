@@ -16,6 +16,7 @@ pub(super) fn run(
     _: u64,
     _: Option<(u32, u32)>,
     _: Option<u32>,
+    _: u8,
     _: &mut FrameStream,
 ) -> Result<()> {
     anyhow::bail!("HTML wallpapers require the wallpaper-web build feature")
@@ -50,6 +51,7 @@ mod helper {
         session_id: u64,
         size: Option<(u32, u32)>,
         fps: Option<u32>,
+        volume: u8,
         stream: &mut FrameStream,
     ) -> Result<()> {
         let path = path.canonicalize()?;
@@ -69,6 +71,7 @@ mod helper {
                 .arg(width.to_string())
                 .arg(height.to_string())
                 .arg(fps.to_string())
+                .arg(volume.to_string())
                 .arg(include_str!("web_bridge.js"))
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -87,7 +90,7 @@ mod helper {
             .take()
             .context("Browser output unavailable")?;
         let mut position_ns = 0_u64;
-        let mut notified_paused = false;
+        let mut notified_paused = true;
         let mut request = Vec::with_capacity(512);
         loop {
             let started = Instant::now();

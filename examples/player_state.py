@@ -60,7 +60,9 @@ class PlayerState:
         report = raw["position_us"]
         playing = raw["state"] == "playing"
         was_playing = not new and self.track["state"] == "playing"
-        before = self.position + (round((now - self.position_time) * 1_000_000) if was_playing else 0)
+        previous_rate = (self.track.get("rate") or 1) if was_playing else 0
+        rate = (raw.get("rate") or 1) if playing else 0
+        before = self.position + round((now - self.position_time) * previous_rate * 1_000_000)
         if new:
             self.position, self.position_time = report or 0, now
             self.reported, self.zero_samples = report, 0
@@ -73,9 +75,9 @@ class PlayerState:
                 self.reported, self.zero_samples = report, 0
                 self.position = max(report, before) if playing and was_playing and abs(report - before) < POSITION_JITTER_US else report
                 self.position_time = now
-            elif playing != was_playing:
+            elif rate != previous_rate:
                 self.position, self.position_time = before, now
-        elapsed = round((now - self.position_time) * 1_000_000) if playing else 0
+        elapsed = round((now - self.position_time) * rate * 1_000_000)
         value = self.position + elapsed
         return min(value, raw["duration_us"]) if raw["duration_us"] else value
 

@@ -317,14 +317,21 @@ for an output. Local HTML uses Python GI, GTK 3 and WebKitGTK 4.1. The default
 build includes `wallpaper-web`. HTML snapshots are limited to 1920×1080 and
 use 30 fps when `video-fps` is unlimited. Use a lower video rate to reduce
 snapshot cost. A static page is uploaded only when its canvas redraws.
-HTML wallpapers play muted.
+HTML wallpapers start muted. Set `web-volume` globally or per output to set
+their initial volume and `web-interactive = true` to accept desktop clicks
+and scroll. Use `./target/release/kldctl web --volume 15` or send live
+properties with `./target/release/kldctl web '{"tint":"#365785"}'` while
+playing `examples/scenes/web-clock`.
 
-Workshop projects can point to a video, local HTML, or a PKG containing a 2D
-image-layer scene. PKG textures support ordinary images and TEXV0005 RGBA,
-DXT1/3/5, with LZ4 payloads when `liblz4.so.1` is present. Workshop effects,
-scripts, particles and 3D scenes require a fuller runtime. The
-`examples/linux-wallpaperengine` bridge takes the GUI's basic output and
-wallpaper selection arguments.
+Workshop projects can point to a video, local HTML or a 2D scene with
+images, labels, and sphere emitters. Image materials can set sprite size
+and blend additively. PKG textures support ordinary images
+and TEXV0005 RGBA or DXT1/3/5, with LZ4 payloads when `liblz4.so.1` is
+present. Set declared scene properties with
+`./target/release/kldctl workshop examples/scenes/workshop-sparks --property showcaption=false`.
+SceneScript, 3D meshes and the general Workshop material graph still need
+their own runtime work. The bundled bridge supports output and project
+selection, property listing and settings, and HTML volume.
 
 Put `kaleidux-wallpapers.txt` or `kaleidux advanced wallpapers.txt` inside a
 wallpaper directory to include extra sources. Write one relative or absolute
@@ -1054,6 +1061,16 @@ mask. A command that deliberately ignores termination can still keep the
 wrapper waiting; stop that command separately before removing its inhibitor.
 
 #### Low-Battery Pause
+
+Set a native policy for both X11 and Wayland. Use `pause-on-battery = true`
+to pause at any charge level, or set a threshold. A threshold resumes
+two percentage points above the pause level, or on external power.
+Use `./target/release/kldctl power` to read the current system state.
+
+```toml
+[global.battery]
+pause-below = 20
+```
 
 The optional [pause-on-battery.sh](./examples/automation/pause-on-battery.sh) reads
 Linux power-supply status every 30 seconds and holds its own reason while the

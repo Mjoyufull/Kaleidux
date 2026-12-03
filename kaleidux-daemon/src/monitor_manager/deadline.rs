@@ -59,7 +59,7 @@ impl MonitorManager {
     }
 
     pub(crate) fn is_paused(&self) -> bool {
-        self.manual_paused || !self.pause_reasons.is_empty()
+        self.manual_paused || self.battery_paused || !self.pause_reasons.is_empty()
     }
 
     #[allow(dead_code)]
@@ -98,7 +98,29 @@ impl MonitorManager {
     }
 
     pub fn inhibitors(&self) -> Vec<String> {
-        self.pause_reasons.iter().cloned().collect()
+        self.pause_reasons
+            .iter()
+            .cloned()
+            .chain(self.battery_paused.then(|| "system:battery".to_owned()))
+            .collect()
+    }
+
+    pub(crate) fn battery_paused(&self) -> bool {
+        self.battery_paused
+    }
+
+    pub(crate) fn set_battery_paused(&mut self, paused: bool) -> bool {
+        if self.battery_paused == paused {
+            return false;
+        }
+        let before = self.is_paused();
+        self.battery_paused = paused;
+        let after = self.is_paused();
+        if before && !after {
+            self.reset_display_timers();
+        }
+        info!("[POWER] Battery inhibitor active={paused}");
+        before != after
     }
 
     pub(crate) fn set_power_suspended(&mut self, suspended: bool) {

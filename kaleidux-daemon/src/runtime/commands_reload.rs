@@ -61,6 +61,13 @@ pub(super) fn apply(config: Config, ctx: CommandContext<'_>) {
                 restarts.push((name.clone(), path.clone(), kind));
             }
             if let Some(player) = ctx.video_players.get_mut(name) {
+                if player.is_web_wallpaper()
+                    && old_settings
+                        .get(name)
+                        .is_some_and(|old| old.web_volume != output_config.web_volume)
+                {
+                    player.apply_web_state(&Default::default(), Some(output_config.web_volume));
+                }
                 player.set_volume(output_config.volume as f64 / 100.0);
             }
             renderer.apply_config(output_config);

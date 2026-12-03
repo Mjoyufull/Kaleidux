@@ -26,6 +26,7 @@ fn fixture() -> (MonitorManager, PathBuf, PathBuf) {
         group_display_start_times: HashMap::new(),
         metrics: None,
         preview_active: false,
+        battery_paused: false,
         manual_paused: false,
         pause_reasons: Default::default(),
         power_suspended: false,

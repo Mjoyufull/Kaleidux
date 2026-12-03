@@ -16,10 +16,14 @@ layout(set = 0, binding = 0, std140) uniform KldFrame {
     vec4 audio[16];
     vec4 controls[8];
     vec4 cursor;
+    vec4 power;
+    vec4 content_rect;
+    vec4 content_uv;
 } kld_frame;
 layout(location = 0) in vec2 kld_uv;
 #define iResolution vec3(kld_frame.size, 1.0)
 #define iTime kld_frame.seconds
+#define iSampleRate 22050.0
 #define iGlobalTime kld_frame.seconds
 #define iFrame int(kld_frame.timing.y)
 #define iTimeDelta (kld_frame.timing.x)
@@ -29,6 +33,7 @@ layout(location = 0) in vec2 kld_uv;
 #define kldPointer kld_frame.pointer
 #define kldCursor kld_frame.cursor
 #define kldData kld_frame.data
+#define kldPower kld_frame.power
 float kldAudio(int index) { int n = clamp(index, 0, 63); return kld_frame.audio[n / 4][n % 4]; }
 float kldControl(int index) { int n = clamp(index, 0, 31); return kld_frame.controls[n / 4][n % 4]; }
 #define u_resolution kld_frame.size
@@ -88,14 +93,14 @@ pub(super) fn translate(stage: LayerStage, source: &str) -> Result<String> {
     translate_fragment(stage, source, None)
 }
 
-pub(super) fn translate_shadertoy(source: &str, buffer: bool) -> Result<String> {
-    translate_fragment(LayerStage::Wallpaper, source, Some(buffer))
+pub(super) fn translate_shadertoy(source: &str, buffer: bool, cubes: [bool; 4]) -> Result<String> {
+    translate_fragment(LayerStage::Wallpaper, source, Some((buffer, cubes)))
 }
 
 fn translate_fragment(
     stage: LayerStage,
     source: &str,
-    shadertoy_buffer: Option<bool>,
+    shadertoy_buffer: Option<(bool, [bool; 4])>,
 ) -> Result<String> {
     let mut screen = String::new();
     let screen_shader = shadertoy_buffer.is_none() && uses_screen_texture(source);
@@ -169,7 +174,8 @@ fn translate_fragment(
     } else {
         GLSL_WALLPAPER_SAMPLE
     };
-    let sample = if shadertoy_buffer.is_some() {
+    let mut default_sample = GLSL_SAMPLE.to_owned();
+    let sample = if let Some((_, cubes)) = shadertoy_buffer {
         let mut sample = sample.to_owned();
         for (channel, binding) in [(1, 6), (2, 7), (3, 8)] {
             sample = sample.replace(
@@ -180,6 +186,24 @@ fn translate_fragment(
                 "layout(set = 0, binding = {binding}) uniform sampler kld_sampler{channel};\n{sample}"
             );
         }
+        if cubes[0] {
+            default_sample = default_sample
+                .replace("texture2D kld_input", "textureCube kld_input")
+                .replace("sampler2D(kld_input,", "samplerCube(kld_input,");
+        }
+        for (index, cube) in cubes.into_iter().enumerate().skip(1) {
+            if cube {
+                sample = sample
+                    .replace(
+                        &format!("texture2D kld_channel{index}"),
+                        &format!("textureCube kld_channel{index}"),
+                    )
+                    .replace(
+                        &format!("sampler2D(kld_channel{index},"),
+                        &format!("samplerCube(kld_channel{index},"),
+                    );
+            }
+        }
         sample
     } else {
         sample.to_owned()
@@ -188,7 +212,7 @@ fn translate_fragment(
         || body.contains("mainImage(")
         || body.contains("mainImage (")
     {
-        let coordinates = if shadertoy_buffer == Some(true) {
+        let coordinates = if shadertoy_buffer.is_some_and(|(buffer, _)| buffer) {
             "kld_uv"
         } else {
             "vec2(kld_uv.x, 1.0 - kld_uv.y)"
@@ -205,7 +229,7 @@ void main() {{
         String::new()
     };
     let full = format!(
-        "#version 450\n{GLSL_FRAME}\n{GLSL_SAMPLE}\n{sample}\n{retro_prelude}\n{screen}\n{body}\n{entry}"
+        "#version 450\n{GLSL_FRAME}\n{default_sample}\n{sample}\n{retro_prelude}\n{screen}\n{body}\n{entry}"
     );
     let module = naga::front::glsl::Frontend::default()
         .parse(

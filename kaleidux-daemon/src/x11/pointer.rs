@@ -1,6 +1,6 @@
 //! Uses the X11 Shape input region to keep noninteractive wallpaper areas click-through.
 
-use crate::{main_loop::MainLoopContext, renderer::Renderer, runtime::morph_input};
+use crate::{main_loop::MainLoopContext, runtime::morph_input};
 use std::collections::HashMap;
 use x11rb::{
     errors::ConnectionError,
@@ -68,14 +68,15 @@ impl DesktopPointer {
         &mut self,
         conn: &XCBConnection,
         windows: &HashMap<String, Window>,
-        renderers: &HashMap<String, Renderer>,
+        ctx: &MainLoopContext,
     ) -> Result<bool, ConnectionError> {
         if !self.supported {
             return Ok(false);
         }
         let mut changed = false;
-        for (name, renderer) in renderers {
-            let regions = renderer.pointer_regions();
+        for (name, renderer) in &ctx.renderers {
+            let full = morph_input::web_interactive(ctx, name).then_some([0.0, 0.0, 1.0, 1.0]);
+            let regions = renderer.pointer_regions().chain(full);
             if self.regions.is_empty() && regions.clone().next().is_none() {
                 continue;
             }

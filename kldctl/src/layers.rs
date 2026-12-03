@@ -9,6 +9,16 @@ pub(crate) fn layer_request(
     fps: u16,
     output: Option<String>,
 ) -> anyhow::Result<Request> {
+    layer_request_at(stage, names, fps, output, &std::env::current_dir()?)
+}
+
+pub(crate) fn layer_request_at(
+    stage: kaleidux_common::LayerStage,
+    names: Vec<String>,
+    fps: u16,
+    output: Option<String>,
+    directory: &std::path::Path,
+) -> anyhow::Result<Request> {
     let layers = names
         .into_iter()
         .map(|name| {
@@ -28,7 +38,7 @@ pub(crate) fn layer_request(
             {
                 return Ok(name);
             }
-            let path = std::env::current_dir()?.join(path);
+            let path = directory.join(path);
             let path = path
                 .into_os_string()
                 .into_string()

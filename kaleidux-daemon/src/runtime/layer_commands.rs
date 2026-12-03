@@ -330,6 +330,15 @@ pub(super) fn input(
             "Use at most 64 audio values in 0..=1"
         );
     }
+    if let Some(samples) = &inputs.waveform {
+        anyhow::ensure!(
+            samples.len() <= 512
+                && samples
+                    .iter()
+                    .all(|value| value.is_finite() && (-1.0..=1.0).contains(value)),
+            "Use at most 512 waveform values in -1..=1"
+        );
+    }
     if let Some(values) = &inputs.controls {
         anyhow::ensure!(
             values.len() <= 32 && values.iter().all(|value| value.is_finite()),
@@ -346,6 +355,29 @@ pub(super) fn input(
         "Shader data values must be finite"
     );
     let outputs = targets(ctx.monitor_manager, ctx.renderers, inputs.output.take())?;
+    if let Some(group) = inputs.group.as_deref() {
+        anyhow::ensure!(
+            inputs.pointer.is_none()
+                && inputs.pointer_active.is_none()
+                && inputs.audio.is_none()
+                && inputs.waveform.is_none()
+                && inputs.date.is_none()
+                && !inputs.live_date,
+            "Named morph input supports data and controls",
+        );
+        anyhow::ensure!(
+            outputs
+                .iter()
+                .any(|name| ctx.renderers[name].has_morph_group(group)),
+            "No selected output has morph group {group:?}",
+        );
+        for name in outputs {
+            if let Some(renderer) = ctx.renderers.get_mut(&name) {
+                renderer.apply_morph_group_inputs(group, &inputs);
+            }
+        }
+        return Ok(Response::Ok);
+    }
     for name in outputs {
         if let Some(renderer) = ctx.renderers.get_mut(&name) {
             renderer.apply_layer_inputs(&inputs);
@@ -355,6 +387,47 @@ pub(super) fn input(
         }
     }
     Ok(Response::Ok)
+}
+
+pub(super) fn web(
+    ctx: &mut CommandContext<'_>,
+    request: kaleidux_common::WebRequest,
+) -> anyhow::Result<Response> {
+    let names = targets(ctx.monitor_manager, ctx.renderers, request.output)?;
+    let updates = request.properties.unwrap_or_default();
+    anyhow::ensure!(
+        request.volume.is_none_or(|volume| volume <= 100),
+        "Use web volume 0–100"
+    );
+    anyhow::ensure!(
+        updates
+            .keys()
+            .all(|key| !key.is_empty() && key.len() <= 100 && !key.chars().any(char::is_control)),
+        "Invalid HTML property name",
+    );
+    let mut outputs = Vec::new();
+    for name in names {
+        if let Some(player) = ctx.video_players.get(&name)
+            && let Some(mut state) = player.web_state(name)
+        {
+            state.properties.extend(updates.clone());
+            anyhow::ensure!(
+                serde_json::to_vec(&state.properties)?.len() <= 3000,
+                "HTML overrides exceed 3000 bytes"
+            );
+            state.volume = request.volume.unwrap_or(state.volume);
+            outputs.push((player, state));
+        }
+    }
+    anyhow::ensure!(!outputs.is_empty(), "No selected output is playing HTML");
+    if !updates.is_empty() || request.volume.is_some() {
+        for (player, _) in &outputs {
+            player.apply_web_state(&updates, request.volume);
+        }
+    }
+    Ok(Response::Web(
+        outputs.into_iter().map(|(_, state)| state).collect(),
+    ))
 }
 
 pub(super) fn love(ctx: &mut CommandContext<'_>, path: String, multiplier: f32) -> Response {

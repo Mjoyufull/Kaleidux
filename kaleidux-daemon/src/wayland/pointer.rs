@@ -1,8 +1,8 @@
 //! Delivers compositor pointer events inside the configured input regions.
 
 use super::WaylandBackend;
+use crate::main_loop::MainLoopContext;
 use crate::runtime::morph_input;
-use crate::{main_loop::MainLoopContext, renderer::Renderer};
 use kaleidux_common::MorphGesture;
 use smithay_client_toolkit::seat::{
     Capability, SeatHandler, SeatState,
@@ -65,12 +65,13 @@ impl DesktopPointer {
 impl WaylandBackend {
     pub(crate) fn sync_morph_input_regions(
         &mut self,
-        renderers: &HashMap<String, Renderer>,
+        ctx: &MainLoopContext,
         qh: &QueueHandle<Self>,
     ) -> bool {
         let mut changed = false;
-        for (name, renderer) in renderers {
-            let regions = renderer.pointer_regions();
+        for (name, renderer) in &ctx.renderers {
+            let full = morph_input::web_interactive(ctx, name).then_some([0.0, 0.0, 1.0, 1.0]);
+            let regions = renderer.pointer_regions().chain(full);
             if self.pointer.regions.is_empty() && regions.clone().next().is_none() {
                 continue;
             }

@@ -131,6 +131,7 @@ pub(crate) struct CommandContext<'a> {
 /// Shared state for both Wayland and X11 main loops.
 pub struct MainLoopContext {
     pub(crate) preview: Option<crate::runtime::preview::PreviewState>,
+    pub(crate) battery: crate::runtime::battery::BatteryMonitor,
     pub(crate) morph_events: tokio::sync::broadcast::Sender<kaleidux_common::MorphEvent>,
     pub(crate) desktop_audio: crate::runtime::desktop_audio::DesktopAudio,
     pub metrics: Arc<metrics::PerformanceMetrics>,
@@ -320,6 +321,17 @@ impl MainLoopContext {
                                 warn!("[IPC] Failed to parse control request JSON");
                                 return;
                             };
+                            if matches!(req, Request::Power) {
+                                let response = Response::Power(
+                                    crate::runtime::battery::BatteryMonitor::default().status(),
+                                );
+                                let _ = tokio::time::timeout(
+                                    IPC_RESPONSE_TIMEOUT,
+                                    crate::runtime::ipc::write_response(&mut stream, response),
+                                )
+                                .await;
+                                return;
+                            }
                             if let Request::MorphWatch { output } = req {
                                 let Ok(_slot) = morph_watch_slots.try_acquire_owned() else {
                                     let _ = tokio::time::timeout(
@@ -442,6 +454,7 @@ impl MainLoopContext {
 
         Ok(MainLoopContext {
             preview: None,
+            battery: Default::default(),
             morph_events,
             desktop_audio: Default::default(),
             metrics,

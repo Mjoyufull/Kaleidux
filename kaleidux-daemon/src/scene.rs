@@ -1,12 +1,14 @@
 //! Loads local scene descriptions and the supported Wallpaper Engine image layers.
 
 mod package;
+mod particles;
+mod properties;
 mod texture;
 mod workshop;
 
 use crate::renderer::layer_source::{PreparedLayer, PreparedLayers, prepare_layer};
 use anyhow::{Context, Result};
-use kaleidux_common::{LAYER_FPS_UNLIMITED, LayerStage, MAX_LAYERS_PER_STAGE};
+use kaleidux_common::{LAYER_FPS_UNLIMITED, LayerStage, MAX_MORPHS_PER_OUTPUT};
 use serde::Deserialize;
 use serde_json::Value;
 use std::io::Read;
@@ -33,10 +35,21 @@ struct Scene {
 }
 
 pub(crate) fn open(path: &Path) -> Result<PreparedLayers> {
+    open_with_properties(path, Default::default())
+}
+
+pub(crate) fn open_with_properties(
+    path: &Path,
+    overrides: properties::Properties,
+) -> Result<PreparedLayers> {
     let (shaders, fps) = if path
         .file_name()
         .is_some_and(|name| name.as_encoded_bytes().ends_with(b".kldscene.toml"))
     {
+        anyhow::ensure!(
+            overrides.is_empty(),
+            "Kaleidux scene recipes do not expose Workshop properties"
+        );
         let input = read_local(path, MAX_SCENE_BYTES)?;
         let scene: Scene = toml::from_str(std::str::from_utf8(&input)?)?;
         let root = path
@@ -61,11 +74,17 @@ pub(crate) fn open(path: &Path) -> Result<PreparedLayers> {
         });
         (layers, fps)
     } else {
-        (workshop::load(path)?, 0)
+        let layers = workshop::load(path, overrides)?;
+        let fps = if layers.iter().any(|layer| layer.particle_count != 0) {
+            30
+        } else {
+            0
+        };
+        (layers, fps)
     };
     anyhow::ensure!(
-        !shaders.is_empty() && shaders.len() <= MAX_LAYERS_PER_STAGE,
-        "Scene must contain 1–{MAX_LAYERS_PER_STAGE} layers"
+        !shaders.is_empty() && shaders.len() <= MAX_MORPHS_PER_OUTPUT,
+        "Scene must contain 1–{MAX_MORPHS_PER_OUTPUT} layers"
     );
     Ok(PreparedLayers {
         stage: LayerStage::Wallpaper,
@@ -80,7 +99,7 @@ pub(crate) fn open(path: &Path) -> Result<PreparedLayers> {
 
 fn push_layer(layers: &mut Vec<PreparedLayer>, layer: PreparedLayer) -> Result<()> {
     anyhow::ensure!(
-        layers.len() < MAX_LAYERS_PER_STAGE,
+        layers.len() < MAX_MORPHS_PER_OUTPUT,
         "Scene has too many layers"
     );
     let retained: usize = layers

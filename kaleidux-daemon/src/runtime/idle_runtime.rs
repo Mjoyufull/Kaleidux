@@ -60,6 +60,18 @@ impl MainLoopContext {
                 .output_queue_deadline(now)
                 .map(|wake| (wake, DeadlineReason::ContentSwitch)),
         );
+        deadline = min_deadline_with_reason(
+            deadline,
+            self.battery
+                .deadline(
+                    self.monitor_manager.battery_policy(),
+                    self.renderers
+                        .values()
+                        .any(renderer::Renderer::uses_battery),
+                    now,
+                )
+                .map(|due| (due, DeadlineReason::DisplayPower)),
+        );
         if self.script_manager.has_tick() {
             let script_deadline = (
                 self.last_script_tick + Duration::from_secs(self.script_tick_interval),

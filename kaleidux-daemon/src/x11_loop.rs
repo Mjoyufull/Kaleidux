@@ -436,10 +436,9 @@ pub async fn run(
         ctx.sync_layer_rules();
         ctx.sync_love_buttons(true, loop_start);
         ctx.sync_desktop_audio();
-        let input_changed =
-            backend
-                .pointer
-                .sync_regions(&backend.conn, &backend.windows, &ctx.renderers)?;
+        let input_changed = backend
+            .pointer
+            .sync_regions(&backend.conn, &backend.windows, &ctx)?;
         ctx.mark_due_layer_redraws(Instant::now());
         ctx.drain_player_events(player_event_buf, loop_start);
 

@@ -13,16 +13,25 @@ const TEXTURE_BINDINGS: [u32; 4] = [1, 3, 4, 5];
 const SAMPLER_BINDINGS: [u32; 4] = [2, 6, 7, 8];
 
 pub(super) struct Feedback {
-    layout: wgpu::BindGroupLayout,
     passes: Vec<Pass>,
     image_intermediate: Option<wgpu::RenderPipeline>,
     textures: Vec<wgpu::TextureView>,
     empty: wgpu::TextureView,
+    audio: Option<AudioTexture>,
     samplers: [wgpu::Sampler; 4],
     targets: Option<Targets>,
 }
 
+const SAMPLES: usize = 512;
+
+struct AudioTexture {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    last: Option<[u8; SAMPLES * 2]>,
+}
+
 struct Pass {
+    layout: wgpu::BindGroupLayout,
     order: usize,
     channels: [Channel; 4],
     feedback: bool,
@@ -50,65 +59,89 @@ impl Feedback {
             visibility: wgpu::ShaderStages::FRAGMENT,
             count: None,
         };
-        let mut entries = vec![entry(
-            0,
-            wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<LayerFrame>() as u64),
-            },
-        )];
-        entries.extend(TEXTURE_BINDINGS.map(|binding| {
-            entry(
-                binding,
-                wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-            )
-        }));
-        entries.extend(SAMPLER_BINDINGS.map(|binding| {
-            entry(
-                binding,
-                wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-            )
-        }));
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Shadertoy channels"),
-            entries: &entries,
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Shadertoy pipeline layout"),
-            bind_group_layouts: &[&layout],
-            push_constant_ranges: &[],
-        });
-        let image_intermediate = toy
-            .passes
-            .last()
-            .filter(|_| format != FILTER_FORMAT)
-            .map(|image| pipeline(ctx, &pipeline_layout, FILTER_FORMAT, &image.layer, true));
+        let mut image_intermediate = None;
         let passes = toy
             .passes
             .iter()
-            .map(|pass| Pass {
-                order: pass.order,
-                channels: pass.channels,
-                feedback: pass.feedback,
-                pipeline: pipeline(
-                    ctx,
-                    &pipeline_layout,
-                    if pass.order == IMAGE {
-                        format
-                    } else {
-                        BUFFER_FORMAT
+            .map(|pass| {
+                let mut entries = vec![entry(
+                    0,
+                    wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(
+                            std::mem::size_of::<LayerFrame>() as u64
+                        ),
                     },
-                    &pass.layer,
-                    true,
-                ),
-                uniform: frame_uniform(ctx),
+                )];
+                entries.extend(TEXTURE_BINDINGS.into_iter().zip(pass.channels).map(
+                    |(binding, channel)| {
+                        let view_dimension = if matches!(channel.source, ChannelSource::Cube(_)) {
+                            wgpu::TextureViewDimension::Cube
+                        } else {
+                            wgpu::TextureViewDimension::D2
+                        };
+                        entry(
+                            binding,
+                            wgpu::BindingType::Texture {
+                                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                                view_dimension,
+                                multisampled: false,
+                            },
+                        )
+                    },
+                ));
+                entries.extend(SAMPLER_BINDINGS.map(|binding| {
+                    entry(
+                        binding,
+                        wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    )
+                }));
+                let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("Shadertoy channels"),
+                    entries: &entries,
+                });
+                let pipeline_layout =
+                    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some("Shadertoy pipeline layout"),
+                        bind_group_layouts: &[&layout],
+                        push_constant_ranges: &[],
+                    });
+                if pass.order == IMAGE && format != FILTER_FORMAT {
+                    image_intermediate = Some(pipeline(
+                        ctx,
+                        &pipeline_layout,
+                        FILTER_FORMAT,
+                        &pass.layer,
+                        true,
+                    ));
+                }
+                Pass {
+                    order: pass.order,
+                    layout,
+                    channels: pass.channels,
+                    feedback: pass.feedback,
+                    pipeline: pipeline(
+                        ctx,
+                        &pipeline_layout,
+                        if pass.order == IMAGE {
+                            format
+                        } else {
+                            BUFFER_FORMAT
+                        },
+                        &pass.layer,
+                        true,
+                    ),
+                    uniform: frame_uniform(ctx),
+                }
             })
             .collect();
+        let audio = toy
+            .passes
+            .iter()
+            .flat_map(|pass| pass.channels)
+            .any(|channel| matches!(channel.source, ChannelSource::Audio))
+            .then(|| AudioTexture::new(ctx));
         let textures = toy
             .textures
             .iter()
@@ -118,7 +151,11 @@ impl Feedback {
                 } else {
                     wgpu::TextureFormat::Rgba8Unorm
                 };
-                asset_view(ctx, Some(&texture.bitmap), format)
+                if texture.faces.len() == 6 {
+                    cube_view(ctx, &texture.faces, format)
+                } else {
+                    asset_view(ctx, texture.faces.first(), format)
+                }
             })
             .collect();
         let samplers = std::array::from_fn(|index| {
@@ -142,11 +179,11 @@ impl Feedback {
             })
         });
         Self {
-            layout,
             passes,
             image_intermediate,
             textures,
             empty: asset_view(ctx, None, FILTER_FORMAT),
+            audio,
             samplers,
             targets: None,
         }
@@ -160,7 +197,11 @@ impl Feedback {
         mut frame: LayerFrame,
         fps: u16,
         intermediate: bool,
+        waveform: Option<&[u8; SAMPLES]>,
     ) {
+        if let Some(audio) = &mut self.audio {
+            audio.update(ctx, frame.signals.audio, waveform);
+        }
         let size = frame.size.map(|axis| axis as u32);
         if self
             .targets
@@ -285,7 +326,14 @@ impl Feedback {
         for (index, channel) in pass.channels.iter().enumerate() {
             let view = match channel.source {
                 ChannelSource::Empty => &self.empty,
-                ChannelSource::Texture(index) => &self.textures[index],
+                ChannelSource::Texture(index) | ChannelSource::Cube(index) => &self.textures[index],
+                ChannelSource::Audio => {
+                    &self
+                        .audio
+                        .as_ref()
+                        .expect("Audio channel was allocated")
+                        .view
+                }
                 ChannelSource::Buffer(order) => {
                     let views = &buffers[order];
                     let previous = usize::from(order >= pass.order);
@@ -301,12 +349,130 @@ impl Feedback {
         }
         ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Shadertoy pass channels"),
-            layout: &self.layout,
+            layout: &pass.layout,
             entries: &entries,
         })
     }
 
     pub(super) fn retained_texture_bytes(&self) -> u64 {
         self.targets.as_ref().map_or(0, |targets| targets.bytes)
+            + if self.audio.is_some() { 1024 } else { 0 }
+    }
+}
+
+fn cube_view(
+    ctx: &WgpuContext,
+    faces: &[image::RgbaImage],
+    format: wgpu::TextureFormat,
+) -> wgpu::TextureView {
+    let (width, height) = faces[0].dimensions();
+    let face_size = wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    };
+    let texture = ctx.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Shadertoy cubemap"),
+        size: wgpu::Extent3d {
+            depth_or_array_layers: 6,
+            ..face_size
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    for (layer, face) in faces.iter().enumerate() {
+        ctx.write_texture(
+            wgpu::ImageCopyTexture {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: layer as u32,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            face.as_raw(),
+            wgpu::ImageDataLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            face_size,
+        );
+    }
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::Cube),
+        ..Default::default()
+    })
+}
+
+impl AudioTexture {
+    const SIZE: wgpu::Extent3d = wgpu::Extent3d {
+        width: SAMPLES as u32,
+        height: 2,
+        depth_or_array_layers: 1,
+    };
+
+    fn new(ctx: &WgpuContext) -> Self {
+        let texture = ctx.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Shadertoy desktop audio"),
+            size: Self::SIZE,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        Self {
+            texture,
+            view,
+            last: None,
+        }
+    }
+
+    fn update(
+        &mut self,
+        ctx: &WgpuContext,
+        audio: [[f32; 4]; 16],
+        waveform: Option<&[u8; SAMPLES]>,
+    ) {
+        let mut rows = [128; SAMPLES * 2];
+        let bands = audio.as_flattened();
+        for (position, pixel) in rows[..SAMPLES].iter_mut().enumerate() {
+            let scaled = position as f32 * 63.0 / 511.0;
+            let band = scaled as usize;
+            let fraction = scaled.fract();
+            let value = bands[band] * (1.0 - fraction) + bands[(band + 1).min(63)] * fraction;
+            *pixel = (value * 255.0).round() as u8;
+        }
+        if let Some(waveform) = waveform {
+            rows[SAMPLES..].copy_from_slice(waveform);
+        }
+        if self.last.as_ref() == Some(&rows) {
+            return;
+        }
+        ctx.write_texture(
+            wgpu::ImageCopyTexture {
+                texture: &self.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &rows,
+            wgpu::ImageDataLayout {
+                offset: 0,
+                bytes_per_row: Some(SAMPLES as u32),
+                rows_per_image: Some(2),
+            },
+            Self::SIZE,
+        );
+        self.last = Some(rows);
     }
 }

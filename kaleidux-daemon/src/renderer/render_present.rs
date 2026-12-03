@@ -205,8 +205,9 @@ impl super::Renderer {
             } else {
                 1.0
             };
+            let placement = self.layer_placement(progress, blit_source != BlitSource::Prev);
             self.layers
-                .render(&self.ctx, &mut encoder, &view, size, frame_time, progress);
+                .render(&self.ctx, &mut encoder, &view, size, frame_time, placement);
         }
         self.submit_surface_frame(encoder, capture, &output.texture);
         if let (Some(source), Some(metrics)) = (final_yuv, &self.metrics) {

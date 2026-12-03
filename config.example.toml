@@ -89,8 +89,16 @@ volume = 100
 # desktop-audio = true
 # desktop-audio-source = "@DEFAULT_MONITOR@"
 
+# HTML input and audio can also be configured per output.
+# web-interactive = true
+# web-volume = 15
+
 # How often to tick Rhai scripts (seconds)
 script-tick-interval = 1
+
+# [global.battery]
+# pause-below = 20
+# pause-on-battery = false
 
 # ┌─────────────────────────────────────────────────────────────────────────────┐
 # │  DEFAULT OUTPUT SETTINGS (applies to all outputs unless overridden)         │
