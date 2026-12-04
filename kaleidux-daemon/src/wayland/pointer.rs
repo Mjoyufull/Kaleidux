@@ -21,7 +21,7 @@ type Region = [i32; 4];
 pub(super) struct DesktopPointer {
     seats: HashMap<WlSeat, SeatPointer>,
     regions: HashMap<String, Vec<Region>>,
-    positions: HashMap<String, ([f32; 4], bool)>,
+    positions: HashMap<InputTarget, ([f32; 4], bool)>,
     edges: Vec<(String, [f32; 4])>,
     activations: Vec<Activation>,
     love_activations: Vec<String>,
@@ -30,28 +30,37 @@ pub(super) struct DesktopPointer {
 struct SeatPointer {
     pointer: WlPointer,
     buttons: [bool; 2],
-    pressed: [Option<(String, [f32; 2])>; 2],
+    pressed: [Option<(InputTarget, [f32; 2])>; 2],
     love_pressed: Option<String>,
 }
 
 struct Activation {
-    output: String,
+    target: InputTarget,
     pressed: [f32; 2],
     released: [f32; 2],
     gesture: MorphGesture,
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct InputTarget {
+    output: String,
+    group: Option<String>,
+}
+
 impl DesktopPointer {
     pub(super) fn retire(&mut self, name: &str) {
         self.regions.remove(name);
-        self.positions.remove(name);
+        self.positions.retain(|target, _| target.output != name);
         self.edges.retain(|(output, _)| output != name);
         self.activations
-            .retain(|activation| activation.output != name);
+            .retain(|activation| activation.target.output != name);
         self.love_activations.retain(|output| output != name);
         for seat in self.seats.values_mut() {
             for pressed in &mut seat.pressed {
-                if pressed.as_ref().is_some_and(|(output, _)| output == name) {
+                if pressed
+                    .as_ref()
+                    .is_some_and(|(target, _)| target.output == name)
+                {
                     *pressed = None;
                 }
             }
@@ -111,13 +120,20 @@ impl WaylandBackend {
         for (output, edge) in self.pointer.edges.drain(..) {
             morph_input::position(ctx, &output, edge, true);
         }
-        for (name, (position, active)) in self.pointer.positions.drain() {
-            morph_input::position(ctx, &name, position, active);
+        for (target, (position, active)) in self.pointer.positions.drain() {
+            if let Some(group) = target.group {
+                if let Some(renderer) = ctx.renderers.get_mut(&target.output) {
+                    renderer.apply_morph_surface_pointer(&group, position, active);
+                }
+            } else {
+                morph_input::position(ctx, &target.output, position, active);
+            }
         }
         for activation in self.pointer.activations.drain(..) {
             morph_input::activate(
                 ctx,
-                activation.output,
+                activation.target.output,
+                activation.target.group,
                 activation.pressed,
                 activation.released,
                 activation.gesture,
@@ -140,6 +156,10 @@ impl SeatHandler for WaylandBackend {
         seat: WlSeat,
         capability: Capability,
     ) {
+        if capability == Capability::Keyboard {
+            self.morph_keyboard
+                .register(&mut self.seat_state, &seat, qh);
+        }
         if capability == Capability::Pointer
             && !self.pointer.seats.contains_key(&seat)
             && let Ok(pointer) = self.seat_state.get_pointer(qh, &seat)
@@ -158,18 +178,27 @@ impl SeatHandler for WaylandBackend {
 
     fn remove_capability(
         &mut self,
-        conn: &Connection,
-        qh: &QueueHandle<Self>,
+        _: &Connection,
+        _: &QueueHandle<Self>,
         seat: WlSeat,
         capability: Capability,
     ) {
-        if capability == Capability::Pointer {
-            self.remove_seat(conn, qh, seat);
+        match capability {
+            Capability::Pointer => self.remove_morph_pointer(&seat),
+            Capability::Keyboard => self.morph_keyboard.remove(&seat),
+            _ => {}
         }
     }
 
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: WlSeat) {
-        if let Some(seat) = self.pointer.seats.remove(&seat)
+        self.remove_morph_pointer(&seat);
+        self.morph_keyboard.remove(&seat);
+    }
+}
+
+impl WaylandBackend {
+    fn remove_morph_pointer(&mut self, seat: &WlSeat) {
+        if let Some(seat) = self.pointer.seats.remove(seat)
             && seat.pointer.version() >= 3
         {
             seat.pointer.release();
@@ -214,17 +243,35 @@ impl PointerHandler for WaylandBackend {
                 }
                 continue;
             }
-            let Some(output) = self.find_renderer_surface_name(&event.surface) else {
-                continue;
+            let (target, position) = if let Some((output, group, position)) =
+                self.morph_surfaces.pointer(&event.surface, event.position)
+            {
+                (
+                    InputTarget {
+                        output: output.to_owned(),
+                        group: Some(group.to_owned()),
+                    },
+                    position,
+                )
+            } else {
+                let Some(output) = self.find_renderer_surface_name(&event.surface) else {
+                    continue;
+                };
+                let (width, height) = self.logical_surface_size(&output, (0, 0));
+                if width == 0 || height == 0 {
+                    continue;
+                }
+                (
+                    InputTarget {
+                        output,
+                        group: None,
+                    },
+                    [
+                        event.position.0 as f32 / width as f32,
+                        event.position.1 as f32 / height as f32,
+                    ],
+                )
             };
-            let (width, height) = self.logical_surface_size(&output, (0, 0));
-            if width == 0 || height == 0 {
-                continue;
-            }
-            let position = [
-                event.position.0 as f32 / width as f32,
-                event.position.1 as f32 / height as f32,
-            ];
             let Some(seat) = self
                 .pointer
                 .seats
@@ -240,7 +287,7 @@ impl PointerHandler for WaylandBackend {
                 {
                     let index = usize::from(button == BTN_RIGHT);
                     seat.buttons[index] = true;
-                    seat.pressed[index] = Some((output.clone(), position));
+                    seat.pressed[index] = Some((target.clone(), position));
                 }
                 PointerEventKind::Release { button, .. }
                     if matches!(button, BTN_LEFT | BTN_RIGHT) =>
@@ -248,11 +295,11 @@ impl PointerHandler for WaylandBackend {
                     let index = usize::from(button == BTN_RIGHT);
                     seat.buttons[index] = false;
                     if let Some((origin, pressed)) = seat.pressed[index].take()
-                        && origin == output
+                        && origin == target
                         && self.pointer.activations.len() < 64
                     {
                         self.pointer.activations.push(Activation {
-                            output: origin,
+                            target: origin,
                             pressed,
                             released: position,
                             gesture: if index == 0 {
@@ -273,7 +320,7 @@ impl PointerHandler for WaylandBackend {
                     };
                     if movement != 0.0 && self.pointer.activations.len() < 64 {
                         self.pointer.activations.push(Activation {
-                            output: output.clone(),
+                            target: target.clone(),
                             pressed: position,
                             released: position,
                             gesture: if movement < 0.0 {
@@ -298,11 +345,14 @@ impl PointerHandler for WaylandBackend {
                 f32::from(u8::from(seat.buttons[0])),
                 f32::from(u8::from(seat.buttons[1])),
             ];
-            if was_pressed != seat.buttons && self.pointer.edges.len() < 64 {
-                self.pointer.edges.push((output.clone(), pointer));
+            if target.group.is_none()
+                && was_pressed != seat.buttons
+                && self.pointer.edges.len() < 64
+            {
+                self.pointer.edges.push((target.output.clone(), pointer));
             }
             let active = !matches!(event.kind, PointerEventKind::Leave { .. });
-            self.pointer.positions.insert(output, (pointer, active));
+            self.pointer.positions.insert(target, (pointer, active));
         }
     }
 }

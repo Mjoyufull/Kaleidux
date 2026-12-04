@@ -85,6 +85,7 @@ pub(crate) mod layer_shadertoy;
 pub(crate) mod layer_source;
 mod layer_text;
 mod layers;
+pub(crate) use layers::MorphSurfaceBounds;
 pub(crate) use layers::{LOVE_FRAME_INTERVAL, LoveMark};
 mod render_blit;
 pub(crate) use layer_source::{PreparedLayers, is_shader_file};
@@ -319,6 +320,7 @@ pub struct Renderer {
     pub ctx: Arc<WgpuContext>,
     surface: Surface<'static>,
     pub config: SurfaceConfiguration,
+    pub(crate) wayland_window: bool,
     pub configured: bool,
     pub needs_redraw: bool,
     pub last_present_time: std::time::Instant,
@@ -519,6 +521,7 @@ impl Renderer {
             ctx: ctx.clone(),
             surface,
             config,
+            wayland_window,
             configured: false,
             needs_redraw: true,
             last_present_time: std::time::Instant::now(),

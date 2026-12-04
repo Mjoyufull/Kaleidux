@@ -1,7 +1,10 @@
 //! Loads reusable morph recipes and prepares ordinary layer IPC requests.
 
 use anyhow::{Context, Result, ensure};
-use kaleidux_common::{LAYER_FPS_UNLIMITED, LayerStage, MorphLayout, MorphPresentation, Request};
+use kaleidux_common::{
+    LAYER_FPS_UNLIMITED, LayerStage, MorphLayout, MorphPanelEdge, MorphPresentation, MorphSurface,
+    MorphSurfaceLayer, Request,
+};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -30,6 +33,10 @@ struct Widget {
     #[serde(default)]
     enter_ms: u16,
     fps: Option<Fps>,
+    surface: Option<MorphSurfaceLayer>,
+    panel: Option<MorphPanelEdge>,
+    #[serde(default)]
+    keyboard: bool,
 }
 
 #[derive(Deserialize)]
@@ -121,6 +128,10 @@ pub(crate) fn request(
         *target = value.to_owned();
     }
     ensure!(recipe.enter_ms <= 1000, "Use enter-ms from 0 to 1000");
+    ensure!(
+        (!recipe.keyboard && recipe.panel.is_none()) || recipe.surface.is_some(),
+        "Panel space and keyboard focus need a separate surface"
+    );
     let fps = match recipe.fps.as_ref() {
         None => 0,
         Some(Fps::Rate(rate)) => *rate,
@@ -150,6 +161,11 @@ pub(crate) fn request(
         selection.presentation = MorphPresentation {
             order: recipe.order,
             enter_ms: recipe.enter_ms,
+            surface: recipe.surface.map(|layer| MorphSurface {
+                layer,
+                panel: recipe.panel,
+                keyboard: recipe.keyboard,
+            }),
         };
         if !clear && (recipe.layout.is_some() || recipe.anchor.is_some() || recipe.bounds.is_some())
         {

@@ -15,6 +15,7 @@ import tempfile
 
 
 from morph_ipc import client_binary, exchange, socket_path
+from player_layout import in_rect, load_layout
 from player_lyrics import Lyrics
 from player_state import PlayerState
 
@@ -94,40 +95,34 @@ def glass_layers(args, track, when, lines, prefix):
             return plate(f"text={text}|font={font}|colour={colour}|fit=contain|align={align}", box, action)
         return None
 
-    card = [plate("glass-shade", (0, .43, 1, .56))]
+    layout = args.layout
     art = args.art or (Path(track["artwork_path"]) if track["artwork_path"] else None)
-    if art and art.is_file() and "|" not in str(art):
-        card.append(plate(f"image={art.absolute()}|fit=cover|radius=0.19", (.065, .55, .21, .37)))
-        leading = .32
-    else:
-        leading = .10
-    card.append(label(track["title"] or "", (leading, .52, .91-leading, .13), args.colour, emphasis(args.font)))
-    card.append(label(", ".join(track["artists"]), (leading, .65, .91-leading, .09), args.dim, args.font))
-    controls_x = leading if leading > .1 else .21
-    controls = []
+    has_art = layout.artwork and art and art.is_file() and "|" not in str(art)
+    rects = layout.rects if has_art else layout.no_art
+    card = [plate(layout.card, rects["card"])] if layout.card else []
+    if has_art:
+        card.append(plate(f"image={art.absolute()}|fit=cover|radius=0.19", rects["artwork"]))
+    card.append(label(track["title"] or "", rects["title"], args.colour, emphasis(args.font)))
+    card.append(label(", ".join(track["artists"]), rects["artist"], args.dim, args.font))
     playing = track["state"] == "playing"
     repeat = track.get("repeat")
     shuffle = track.get("shuffle")
-    items = []
+    items = {}
     if shuffle is not None and args.extended_controls:
-        items.append(("glass-shuffle-active" if shuffle else "glass-shuffle", "shuffle", False))
+        items["shuffle"] = ("glass-shuffle-active" if shuffle else "glass-shuffle", "shuffle", False)
     if track["can_previous"]:
-        items.append(("glass-prev", "previous", False))
+        items["previous"] = ("glass-prev", "previous", False)
     if (playing and track["can_pause"]) or (not playing and track["can_play"]):
-        items.append(("glass-pause" if playing else "glass-play", "pause" if playing else "play", True))
+        items["toggle"] = ("glass-pause" if playing else "glass-play", "pause" if playing else "play", True)
     if track["can_next"]:
-        items.append(("glass-next", "next", False))
+        items["next"] = ("glass-next", "next", False)
     if repeat is not None and args.extended_controls:
         styles = {"off": "glass-repeat", "playlist": "glass-repeat-active", "track": "glass-repeat-track"}
-        items.append((styles[repeat], "repeat", False))
-    pitch = min(.15, (.96 - controls_x) / max(1, len(items)))
-    for index, (name, action, primary) in enumerate(items):
-        size = pitch * (.93 if primary else .79)
-        controls.append(plate(name, (controls_x + index * pitch, .793 if primary else .81,
-                                     size, .166 if primary else .128), action))
+        items["repeat"] = (styles[repeat], "repeat", False)
+    controls = [plate(name, box, action) for name, box, action in layout.transport(rects["controls"], items)]
     progress = []
     if track["duration_us"] and args.progress:
-        progress.append(plate("glass-progress", (leading, .738, .95 - leading, .052),
+        progress.append(plate("glass-progress", rects["progress"],
                               "scrub" if track["can_seek"] else None))
 
     captions = []
@@ -151,11 +146,13 @@ def glass_layers(args, track, when, lines, prefix):
                     (current + 2, (.05, .396, .89, .065))]
             plate_name, align = "glass-shade", "left"
         if any(0 <= index < len(lines) and lines[index] for index, _ in rows):
-            captions.append(plate(plate_name, (0, 0, 1, .47)))
+            captions.append(plate(plate_name, rects["lyrics"]))
             for index, box in rows:
                 if 0 <= index < len(lines):
                     active = index == current or (args.lyrics_mode == "focus" and current < 0)
                     action = f"seek-{index}" if track["can_seek"] else None
+                    x, y, w, h = box
+                    box = in_rect(rects["lyrics"], (x, y / .47, w, h / .47))
                     captions.append(label(lines[index], box, args.colour if active else args.dim,
                                           emphasis(font) if active else font, align, action))
     return ([entry for entry in card if entry], controls, [entry for entry in captions if entry], progress)
@@ -333,7 +330,8 @@ def main():
     cli.add_argument("--group", default="player", help="Independent name for the player morphs")
     cli.add_argument("--colour", default="#ffffff")
     cli.add_argument("--dim", default="#cedbeb")
-    cli.add_argument("--rect", type=rect_arg, default="0.06,0.55,0.33,0.35")
+    cli.add_argument("--rect", type=rect_arg, help="Override the player bounds on the output")
+    cli.add_argument("--layout", type=Path, help="TOML recipe for the glass player's layout")
     actions = ("previous", "play-pause", "next", "play", "pause")
     cli.add_argument("action", choices=("show", *actions), default="show", nargs="?")
     args = cli.parse_args()
@@ -345,11 +343,16 @@ def main():
         cli.error("Use --lyrics or --fetch-lyrics, or combine --lyrics-dir with --fetch-lyrics")
     if args.lyrics_dir and not args.lyrics_dir.is_dir():
         cli.error(f"Lyrics directory does not exist: {args.lyrics_dir}")
+    if args.layout and args.style != "glass":
+        cli.error("Layout recipes apply to the glass player")
     provider = None
     try:
         if args.action != "show":
             player_request(args.socket or socket_path(), args.player, args.action)
             return 0
+        args.layout = load_layout(args.layout)
+        if args.rect is None:
+            args.rect = args.layout.bounds
         if args.lyrics_mode == "off":
             provider = Lyrics(None, None, False)
         else:

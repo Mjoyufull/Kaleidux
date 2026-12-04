@@ -162,6 +162,12 @@ pub async fn run(
                     .love_deadline()
                     .map(|due| (due, DeadlineReason::Layers)),
             );
+            idle_deadline = crate::runtime::timing::min_deadline_with_reason(
+                idle_deadline,
+                backend
+                    .morph_surface_deadline()
+                    .map(|due| (due, DeadlineReason::Layers)),
+            );
             let result = ctx.idle_wait(&wayland_fd, idle_deadline).await;
             cmd_buf = result.cmd;
             frame_ready = result.frame_ready;
@@ -339,6 +345,7 @@ pub async fn run(
         }
 
         backend.dispatch_morph_pointer(&mut ctx);
+        backend.dispatch_morph_keys(&ctx);
         ctx.process_scheduled(loop_start);
         ctx.process_script_tick();
         if hot_loop_active || cmd_buf.is_some() {
@@ -354,6 +361,7 @@ pub async fn run(
         ctx.sync_desktop_audio();
         callback_flush_needed |= backend.sync_morph_input_regions(&ctx, &qh);
         ctx.mark_due_layer_redraws(Instant::now());
+        callback_flush_needed |= backend.sync_morph_surfaces(&mut ctx, &conn, &qh, loop_start);
         {
             for (name, renderer) in &ctx.renderers {
                 if !renderer.can_present_native_wayland_surface() {

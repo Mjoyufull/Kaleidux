@@ -89,6 +89,10 @@ impl PreparedLayers {
             selection.presentation.order == 0 || selection.group.is_some(),
             "Morph order requires a named group"
         );
+        anyhow::ensure!(
+            selection.presentation.surface.is_none() || selection.group.is_some(),
+            "A separate surface requires a named morph group"
+        );
         if let Some(group) = &selection.group {
             anyhow::ensure!(
                 short_identifier(group),
@@ -214,6 +218,25 @@ impl PreparedLayers {
                     <= 1,
                 "Only one depth map may appear in a shader stack"
             );
+        }
+        if let Some(surface) = selection.presentation.surface {
+            anyhow::ensure!(
+                shaders.iter().all(|layer| !layer.additive),
+                "Additive morphs need the composed wallpaper surface"
+            );
+            if let Some(edge) = surface.panel {
+                use kaleidux_common::MorphPanelEdge::*;
+                let [x, y, w, h] =
+                    super::layers::surface_bounds(shaders.iter().map(|layer| layer.rectangle));
+                let at = |a: f32, b: f32| (a - b).abs() < 0.0001;
+                let valid = match edge {
+                    Top => at(x, 0.0) && at(w, 1.0) && at(y, 0.0) && h < 1.0,
+                    Bottom => at(x, 0.0) && at(w, 1.0) && at(y + h, 1.0) && h < 1.0,
+                    Left => at(y, 0.0) && at(h, 1.0) && at(x, 0.0) && w < 1.0,
+                    Right => at(y, 0.0) && at(h, 1.0) && at(x + w, 1.0) && w < 1.0,
+                };
+                anyhow::ensure!(valid, "Panel bounds must span the requested output edge");
+            }
         }
         Ok(Self {
             stage: selection.stage,

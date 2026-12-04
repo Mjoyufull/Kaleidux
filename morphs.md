@@ -32,7 +32,7 @@ font description and `colour=#RRGGBB` for text colour. Pango shapes text using
 installed fonts and fallbacks, and Cairo rasterizes the glyphs in the daemon.
 `font=bitmap` selects the classic ASCII look from [font8x8](https://github.com/dhepper/font8x8).
 
-Use `--group NAME` to update a widget independently. Named groups draw
+Use `--group NAME` to update a widget independently. Composed groups draw
 above the unnamed stack. Higher `--order` values draw in front, with ties
 sorted by group name. Use `--enter-ms` for a short slide on positioned
 layers, with a fade for built-ins and WGSL. A passive group returns to event-driven redraws when
@@ -78,6 +78,37 @@ The `battery` morph reads the native power provider. WGSL can use
 from 0 to 1, and y is 1 while on battery and 0 on external power.
 Unavailable values are -1. Power is sampled while a shader uses it or a
 battery policy is enabled.
+
+## Wayland surfaces
+
+Use `--surface bottom`, `--surface top` or `--surface overlay` on a named
+group to give it its own Wayland surface. It follows the group's rectangles
+or widget anchor and uses its own frame callbacks. A passive group redraws
+when its inputs or layout change. The wallpaper can continue using its
+direct video path. `frame --composited` captures the wallpaper surface.
+Use a compositor screenshot to include separate surfaces.
+
+The Wayland layer determines stacking between separate surfaces. The
+compositor controls ordering within the same layer. `--order` controls
+composed groups. Additive blending over the wallpaper uses a composed group.
+
+Use `--panel top`, `right`, `bottom` or `left` when a surface's bounds span
+that edge. Its thickness becomes the reserved space. Use `--keyboard` to
+let the compositor focus the surface when clicked. While it has focus,
+`morph-watch` emits `key_press` and `key_release` with the group, XKB keysym,
+key code and modifiers. Click another application to leave the panel.
+
+Recipes accept `surface`, `panel` and `keyboard`. IPC and Rhai use
+`presentation.surface` with `layer`, optional `panel` and optional `keyboard`.
+
+```sh
+./target/release/kldctl widget examples/widgets/panel.toml
+./target/release/kldctl widget examples/widgets/level.toml --var 'title=Volume'
+./target/release/kldctl react --group level '{"data":[0.65,0,0,0]}'
+./target/release/kldctl morph-watch
+./target/release/kldctl widget examples/widgets/panel.toml --clear
+./target/release/kldctl widget examples/widgets/level.toml --clear
+```
 
 ## Wallpaper rules
 
@@ -311,6 +342,21 @@ an MPRIS service through a plugin. [mpv-mpris](https://github.com/hoyon/mpv-mpri
 The glass layout shows a seek bar when duration is available. It also shows
 shuffle and repeat when the player exports those controls. Use
 `--no-progress` or `--no-extended-controls` to hide them.
+
+```sh
+python3 examples/player-morph.py --layout examples/widgets/player-wide.toml --fetch-lyrics
+```
+
+Copy the TOML recipe to adjust individual card, artwork, text, transport,
+progress and lyric rectangles. `bounds` uses normalized output coordinates.
+Each rectangle inside the recipe is relative to those bounds. Add
+`[without-artwork]` overrides for tracks without covers, or set
+`artwork = false` to always use that layout. `card-style` accepts `shade`,
+`glass` or `none`. `transport.order` takes the controls you want to show
+in their drawing order. `align` places them inside the controls rectangle.
+`max-pitch` caps their horizontal spacing as a fraction of the player width.
+`--rect` overrides the recipe's output bounds. Recipes require Python 3.11
+or newer.
 
 ```sh
 ./target/release/kldctl player seek-to 42

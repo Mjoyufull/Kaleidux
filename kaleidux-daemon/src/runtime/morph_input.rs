@@ -33,6 +33,7 @@ pub(crate) fn position(ctx: &mut MainLoopContext, output: &str, pointer: [f32; 4
 pub(crate) fn activate(
     ctx: &mut MainLoopContext,
     output: String,
+    group: Option<String>,
     pressed: [f32; 2],
     released: [f32; 2],
     gesture: MorphGesture,
@@ -43,7 +44,8 @@ pub(crate) fn activate(
     let Some(renderer) = ctx.renderers.get(&output) else {
         return;
     };
-    if gesture == MorphGesture::Primary
+    if group.is_none()
+        && gesture == MorphGesture::Primary
         && let Some(bounds) = renderer.composed_heart_bounds()
         && local_position(bounds, pressed).is_some()
         && local_position(bounds, released).is_some()
@@ -53,26 +55,28 @@ pub(crate) fn activate(
         }
         return;
     }
-    if let Some((action, position)) =
-        renderer
-            .morph_buttons(gesture)
-            .rev()
-            .find_map(|(bounds, action)| {
-                local_position(bounds, pressed)?;
-                let position = local_position(bounds, released)?;
-                Some((action, position))
-            })
-    {
+    let activated = renderer
+        .morph_buttons(gesture, group.as_deref())
+        .rev()
+        .find_map(|(bounds, action)| {
+            local_position(bounds, pressed)?;
+            let position = local_position(bounds, released)?;
+            Some((action, position))
+        });
+    if let Some((action, position)) = activated {
         ctx.script_manager.morph_action(action, &output, position);
         if ctx.morph_events.receiver_count() != 0 {
             let _ = ctx.morph_events.send(MorphEvent {
                 output,
+                group,
                 action: action.to_owned(),
                 gesture,
                 position,
+                key: None,
             });
         }
-    } else if web_interactive(ctx, &output)
+    } else if group.is_none()
+        && web_interactive(ctx, &output)
         && let Some(player) = ctx.video_players.get(&output)
     {
         match gesture {

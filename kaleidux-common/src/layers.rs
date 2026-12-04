@@ -45,12 +45,42 @@ pub struct MorphPresentation {
     /// Animate a newly installed stack in over this many milliseconds.
     #[serde(default)]
     pub enter_ms: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<MorphSurface>,
 }
 
 impl MorphPresentation {
     fn is_default(&self) -> bool {
         *self == Self::default()
     }
+}
+
+/// Present a named group in its own Wayland layer-shell surface.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MorphSurface {
+    pub layer: MorphSurfaceLayer,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel: Option<MorphPanelEdge>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keyboard: bool,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum MorphSurfaceLayer {
+    Bottom,
+    Top,
+    Overlay,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum MorphPanelEdge {
+    Top,
+    Right,
+    Bottom,
+    Left,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -68,6 +98,8 @@ pub struct MorphGroup {
     pub fps: u16,
     #[serde(default)]
     pub order: i16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<MorphSurface>,
 }
 
 /// Active ordered layers on an output.
@@ -121,6 +153,8 @@ pub enum MorphGesture {
     Secondary,
     ScrollUp,
     ScrollDown,
+    KeyPress,
+    KeyRelease,
 }
 
 impl MorphGesture {
@@ -133,9 +167,24 @@ impl MorphGesture {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct MorphEvent {
     pub output: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     pub action: String,
     #[serde(default)]
     pub gesture: MorphGesture,
     /// Normalized coordinates within the selected morph, from its top left.
     pub position: [f32; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<MorphKey>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct MorphKey {
+    /// XKB keysym and the compositor's raw key code.
+    pub symbol: u32,
+    pub code: u32,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub logo: bool,
 }

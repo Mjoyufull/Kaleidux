@@ -38,6 +38,10 @@ impl CursorMotion {
         self.current != self.target
     }
 
+    pub(super) fn active(&self) -> bool {
+        self.target[2] != 0.0
+    }
+
     pub(super) fn update(&mut self, now: Instant) -> [f32; 4] {
         if self.pending() {
             let seconds = self

@@ -63,6 +63,14 @@ impl CompiledLayers {
             );
             anyhow::ensure!(
                 pipeline.is_none()
+                    || presentation.surface.is_none()
+                    || (renderer.wayland_window
+                        && renderer.config.alpha_mode != wgpu::CompositeAlphaMode::Opaque),
+                "Separate morph surfaces require transparent Wayland presentation"
+            );
+            anyhow::ensure!(
+                pipeline.is_none()
+                    || presentation.surface.is_some()
                     || !is_overlay_target(
                         ctx.pending_video_switches.get(&target.name),
                         ctx.video_players.get(&target.name)
@@ -209,7 +217,11 @@ impl MainLoopContext {
             respond_error(response, anyhow::anyhow!("Layers were not prepared"));
             return None;
         };
-        match self.layer_targets(selection.output.clone(), &prepared) {
+        match self.layer_targets(
+            selection.output.clone(),
+            &prepared,
+            selection.presentation.surface.is_some(),
+        ) {
             Ok(targets) => {
                 let job = LayerCompileJob {
                     command,
@@ -259,10 +271,12 @@ impl MainLoopContext {
         &self,
         requested: Option<String>,
         prepared: &PreparedLayers,
+        separate: bool,
     ) -> anyhow::Result<Vec<LayerTarget>> {
         let names = targets(&self.monitor_manager, &self.renderers, requested)?;
         anyhow::ensure!(
             prepared.is_empty()
+                || separate
                 || names.iter().all(|name| !is_overlay_target(
                     self.pending_video_switches.get(name),
                     self.video_players.get(name)

@@ -56,9 +56,13 @@ Replace the default overlay stack or the named group selected with \fB\-\-group\
 Omit layers to clear that stack or group. Layouts accept row, column, or grid:COLUMNS.
 Bounds and gap use normalized output coordinates. An explicit rectangle overrides a layer's layout cell.
 Named groups with higher order draw above groups with lower order. An entry time from 0 to 1000 milliseconds animates the new stack.
+On Wayland, \fB\-\-surface bottom|top|overlay\fR gives a named group its own surface.
+\fB\-\-panel top|right|bottom|left\fR reserves space for a group spanning that edge.
+\fB\-\-keyboard\fR enables click-to-focus for that surface.
 .TP
 .B morph-watch [-o OUTPUT]
 Print one JSON line per morph action, including its gesture and local position.
+Focused morph surfaces also emit key presses and releases with their group and key details.
 .TP
 .B player [--player NAME] [ACTION]
 Read desktop media player status, track metadata, position and artwork as JSON.

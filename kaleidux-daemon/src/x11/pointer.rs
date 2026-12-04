@@ -184,7 +184,7 @@ impl DesktopPointer {
                     } else {
                         kaleidux_common::MorphGesture::Secondary
                     };
-                    morph_input::activate(ctx, output.clone(), pressed, [x, y], gesture);
+                    morph_input::activate(ctx, output.clone(), None, pressed, [x, y], gesture);
                 }
             }
             Some((key @ (4 | 5), true)) => {
@@ -193,7 +193,7 @@ impl DesktopPointer {
                 } else {
                     kaleidux_common::MorphGesture::ScrollDown
                 };
-                morph_input::activate(ctx, output.clone(), [x, y], [x, y], gesture);
+                morph_input::activate(ctx, output.clone(), None, [x, y], [x, y], gesture);
             }
             _ => {}
         }

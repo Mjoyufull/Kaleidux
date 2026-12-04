@@ -2,6 +2,8 @@ pub(crate) mod color;
 pub(crate) mod frame_callbacks;
 pub(crate) mod hotplug;
 mod love_surface;
+mod morph_keyboard;
+mod morph_surface;
 pub(crate) mod native_dmabuf_surface;
 pub(crate) mod pointer;
 pub(crate) mod presentation;
@@ -109,6 +111,8 @@ pub struct WaylandBackend {
     seat_state: SeatState,
     pointer: pointer::DesktopPointer,
     love_surfaces: std::collections::HashMap<String, love_surface::LoveSurface>,
+    morph_surfaces: morph_surface::MorphSurfaces,
+    morph_keyboard: morph_keyboard::MorphKeyboard,
     dmabuf_state: DmabufState,
     subcompositor_state: SubcompositorState,
     viewporter: SimpleGlobal<WpViewporter, 1>,
@@ -177,6 +181,8 @@ impl WaylandBackend {
             seat_state,
             pointer: pointer::DesktopPointer::default(),
             love_surfaces: std::collections::HashMap::new(),
+            morph_surfaces: morph_surface::MorphSurfaces::default(),
+            morph_keyboard: morph_keyboard::MorphKeyboard::default(),
             dmabuf_state,
             subcompositor_state,
             viewporter,
@@ -330,6 +336,7 @@ impl WaylandBackend {
         self.logical_surface_sizes.remove(name);
         self.pointer.retire(name);
         self.love_surfaces.remove(name);
+        self.morph_surfaces.retire(name);
         self.transparent_surfaces.remove(name);
         self.retire_color_surface(name);
     }
@@ -495,6 +502,9 @@ impl CompositorHandler for WaylandBackend {
         surface: &wl_surface::WlSurface,
         time: u32,
     ) {
+        if self.morph_surfaces.frame(surface) {
+            return;
+        }
         if trace_frame_events_enabled() {
             tracing::trace!(
                 "[WAYLAND] [TRACE] Frame event for surface #{} (time={})",
@@ -578,7 +588,9 @@ impl LayerShellHandler for WaylandBackend {
         _qh: &QueueHandle<Self>,
         layer_surface: &LayerSurface,
     ) {
-        if self.retire_closed_love_surface(layer_surface) {
+        if self.retire_closed_love_surface(layer_surface)
+            || self.morph_surfaces.closed(layer_surface.wl_surface())
+        {
             return;
         }
         let renderer_name = self.find_renderer_surface_name(layer_surface.wl_surface());
@@ -614,7 +626,11 @@ impl LayerShellHandler for WaylandBackend {
         config: LayerSurfaceConfigure,
         serial: u32,
     ) {
-        if self.configure_love_surface(layer_surface) {
+        if self.configure_love_surface(layer_surface)
+            || self
+                .morph_surfaces
+                .configure(layer_surface.wl_surface(), config.new_size)
+        {
             return;
         }
         let (width, height) = config.new_size;

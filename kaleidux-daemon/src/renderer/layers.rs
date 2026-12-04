@@ -12,9 +12,11 @@ use std::time::{Duration, Instant};
 
 mod cursor;
 mod love;
+mod surface;
 use cursor::CursorMotion;
 pub(crate) use love::{LOVE_FRAME_INTERVAL, LoveMark};
 use love::{LoveVisual, scissor_heart};
+pub(crate) use surface::{MorphSurfaceBounds, SurfaceMorph, surface_bounds};
 
 #[derive(Default)]
 pub(super) struct Layers {
@@ -32,6 +34,7 @@ pub(super) struct Layers {
     date_override: Option<[f32; 4]>,
     cursor: CursorMotion,
     paused_at: Option<Instant>,
+    surface_inputs: u64,
 }
 
 #[derive(Default)]
@@ -137,18 +140,23 @@ impl Layers {
     }
 
     fn uses_cursor(&self) -> bool {
-        self.active_stacks().any(|stack| stack.uses_cursor)
+        self.active_stacks()
+            .any(|stack| stack.surface.is_none() && stack.uses_cursor)
     }
 
     fn uses_date(&self) -> bool {
-        self.active_stacks().any(|stack| stack.uses_date)
+        self.active_stacks()
+            .any(|stack| stack.surface.is_none() && stack.uses_date)
     }
 
     pub(super) fn requires_composition(&self) -> bool {
         self.wallpaper.is_some()
             || self.filters.active().is_some()
             || self.morphs.active().is_some()
-            || !self.morph_groups.is_empty()
+            || self
+                .morph_groups
+                .values()
+                .any(|stack| stack.surface.is_none())
             || self.love.as_ref().is_some_and(|love| love.composed)
     }
 
@@ -229,16 +237,21 @@ impl Layers {
         }
 
         let love = LoveVisual::resolve(&mut self.love, now);
-        if self.morphs.active().is_none() && self.morph_groups.is_empty() && love.is_none() {
+        if self.morphs.active().is_none()
+            && self
+                .morph_groups
+                .values()
+                .all(|stack| stack.surface.is_some())
+            && love.is_none()
+        {
             return;
         }
         let mut pass = begin_pass(encoder, destination, wgpu::LoadOp::Load);
-        for morphs in self
-            .morphs
-            .active_mut()
-            .into_iter()
-            .chain(self.morph_groups.values_mut())
-        {
+        for morphs in self.morphs.active_mut().into_iter().chain(
+            self.morph_groups
+                .values_mut()
+                .filter(|stack| stack.surface.is_none()),
+        ) {
             let hidden = morphs.entry_hidden(now, self.paused_at.is_some());
             let mut frame = layer_frame(size, morphs, animation_time, progress, signals);
             frame.timing[3] = hidden;
@@ -266,7 +279,11 @@ impl Layers {
             .iter()
             .chain(self.filters.active())
             .chain(self.morphs.active())
-            .chain(self.morph_groups.values())
+            .chain(
+                self.morph_groups
+                    .values()
+                    .filter(|stack| stack.surface.is_none()),
+            )
             .filter(|_| self.paused_at.is_none())
             .filter_map(LayerPipelines::frame_interval)
             .chain(
@@ -533,7 +550,7 @@ impl super::Renderer {
         group: Option<&str>,
         presentation: kaleidux_common::MorphPresentation,
     ) {
-        if next.is_some() {
+        if next.is_some() && presentation.surface.is_none() {
             self.retain_native_frame_for_layers();
         }
         let mut next = next;
@@ -541,6 +558,9 @@ impl super::Renderer {
             && let Some(stack) = &mut next
         {
             stack.start_entry(presentation.enter_ms);
+            stack.surface = presentation
+                .surface
+                .map(|spec| surface::SurfaceMorph::new(spec, &stack.rectangles));
         }
         if let Some(group) = group {
             let previous = self
@@ -550,6 +570,10 @@ impl super::Renderer {
                 .find(|(_, name)| name == group)
                 .cloned()
                 .and_then(|key| self.layers.morph_groups.remove(&key));
+            self.needs_redraw |= previous
+                .as_ref()
+                .is_some_and(|stack| stack.surface.is_none())
+                || next.as_ref().is_some_and(|stack| stack.surface.is_none());
             if let Some((next, previous)) = next.as_mut().zip(previous) {
                 next.local_data = previous.local_data;
                 next.local_controls = previous.local_controls;
@@ -561,8 +585,8 @@ impl super::Renderer {
             }
         } else {
             self.layers.replace(stage, next, rule);
+            self.needs_redraw = true;
         }
-        self.needs_redraw = true;
     }
 
     pub(crate) fn check_morph_budget(
@@ -659,7 +683,10 @@ impl super::Renderer {
         }
         if inputs.date.is_some() || inputs.live_date {
             let previous = std::mem::replace(&mut self.layers.date_override, inputs.date);
-            self.needs_redraw |= previous != inputs.date && self.layers.uses_date();
+            if previous != inputs.date {
+                self.layers.surface_inputs = self.layers.surface_inputs.wrapping_add(1);
+                self.needs_redraw |= self.layers.uses_date();
+            }
         }
         if let Some(active) = inputs.pointer_active.or(inputs.pointer.map(|_| true))
             && self.layers.cursor.set(signals.pointer, active)
@@ -668,6 +695,7 @@ impl super::Renderer {
         }
         if signals != self.layers.signals {
             self.layers.signals = signals;
+            self.layers.surface_inputs = self.layers.surface_inputs.wrapping_add(1);
             self.needs_redraw |= self.layers.requires_composition();
         }
     }
@@ -688,8 +716,9 @@ impl super::Renderer {
         else {
             return;
         };
+        let mut changed = false;
         if let Some(data) = inputs.data {
-            self.needs_redraw |= stack.local_data != Some(data);
+            changed |= stack.local_data != Some(data);
             stack.local_data = Some(data);
         }
         if let Some(values) = &inputs.controls {
@@ -697,27 +726,46 @@ impl super::Renderer {
             for (index, value) in values.iter().copied().enumerate() {
                 controls[index / 4][index % 4] = value;
             }
-            self.needs_redraw |= stack.local_controls != Some(controls);
+            changed |= stack.local_controls != Some(controls);
             stack.local_controls = Some(controls);
+        }
+        if changed {
+            if let Some(surface) = stack.surface.as_mut() {
+                surface.dirty = true;
+            } else {
+                self.needs_redraw = true;
+            }
         }
     }
 
     pub(crate) fn morph_buttons(
         &self,
         gesture: MorphGesture,
+        group: Option<&str>,
     ) -> impl DoubleEndedIterator<Item = ([f32; 4], &str)> + Clone {
         self.layers
             .morphs
             .active()
+            .filter(|_| group.is_none())
             .into_iter()
-            .chain(self.layers.morph_groups.values())
+            .chain(
+                self.layers
+                    .morph_groups
+                    .iter()
+                    .filter_map(move |((_, name), stack)| {
+                        let selected = group.map_or(stack.surface.is_none(), |group| {
+                            name == group && stack.surface.is_some()
+                        });
+                        selected.then_some(stack)
+                    }),
+            )
             .flat_map(move |stack| {
                 stack
                     .rectangles
                     .iter()
                     .zip(&stack.actions)
                     .filter_map(move |(rect, actions)| {
-                        Some(((*rect)?, actions[gesture.index()].as_deref()?))
+                        Some(((*rect)?, actions.get(gesture.index())?.as_deref()?))
                     })
             })
     }
@@ -730,7 +778,12 @@ impl super::Renderer {
         ]
         .into_iter()
         .flatten()
-        .chain(self.layers.morph_groups.values())
+        .chain(
+            self.layers
+                .morph_groups
+                .values()
+                .filter(|stack| stack.surface.is_none()),
+        )
         .flat_map(|stack| stack.pointer_regions.iter().copied())
         .chain(self.composed_heart_bounds())
     }
@@ -750,7 +803,8 @@ impl super::Renderer {
         ];
         if self.layers.signals.power != power {
             self.layers.signals.power = power;
-            self.needs_redraw = true;
+            self.layers.surface_inputs = self.layers.surface_inputs.wrapping_add(1);
+            self.needs_redraw |= self.layers.requires_composition();
         }
     }
 
@@ -781,6 +835,7 @@ impl super::Renderer {
                     layers: stack.names.clone(),
                     fps: stack.fps,
                     order: *order,
+                    surface: stack.surface.as_ref().map(|surface| surface.spec),
                 })
                 .collect(),
             filter_fps,

@@ -93,6 +93,27 @@ pub(crate) fn parse_layer_fps(value: &str) -> Result<u16, String> {
         .map_err(|_| "Use 0, a positive frame rate, or unlimited".into())
 }
 
+pub(crate) fn surface_layer(value: &str) -> Result<kaleidux_common::MorphSurfaceLayer, String> {
+    use kaleidux_common::MorphSurfaceLayer::*;
+    match value {
+        "bottom" => Ok(Bottom),
+        "top" => Ok(Top),
+        "overlay" => Ok(Overlay),
+        _ => Err("Use bottom, top, or overlay".into()),
+    }
+}
+
+pub(crate) fn panel_edge(value: &str) -> Result<kaleidux_common::MorphPanelEdge, String> {
+    use kaleidux_common::MorphPanelEdge::*;
+    match value {
+        "top" => Ok(Top),
+        "right" => Ok(Right),
+        "bottom" => Ok(Bottom),
+        "left" => Ok(Left),
+        _ => Err("Use top, right, bottom, or left".into()),
+    }
+}
+
 pub(crate) async fn watch_morphs(stream: tokio::net::UnixStream) -> anyhow::Result<()> {
     let mut lines = BufReader::new(stream).lines();
     let response = lines.next_line().await?.unwrap_or_default();

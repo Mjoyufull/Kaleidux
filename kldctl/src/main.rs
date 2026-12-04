@@ -80,6 +80,15 @@ enum Commands {
         /// Animate each update in over 0–1000 milliseconds
         #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u16).range(0..=1000))]
         enter_ms: u16,
+        /// Render the group on its own Wayland layer-shell surface
+        #[arg(long, requires = "group", value_parser = layers::surface_layer)]
+        surface: Option<kaleidux_common::MorphSurfaceLayer>,
+        /// Reserve space along this screen edge
+        #[arg(long, requires = "surface", value_parser = layers::panel_edge)]
+        panel: Option<kaleidux_common::MorphPanelEdge>,
+        /// Allow the compositor to focus this morph when clicked
+        #[arg(long, requires = "surface")]
+        keyboard: bool,
         /// Arrange layers in a row, column, or grid:COLUMNS
         #[arg(long, value_parser = layers::layout_columns)]
         layout: Option<usize>,
@@ -461,6 +470,9 @@ async fn run() -> anyhow::Result<()> {
             group,
             order,
             enter_ms,
+            surface,
+            panel,
+            keyboard,
             layout,
             bounds,
             gap,
@@ -469,7 +481,15 @@ async fn run() -> anyhow::Result<()> {
                 layer_request(kaleidux_common::LayerStage::Morph, layers, fps, output)?;
             if let Request::LayersSet(selection) = &mut request {
                 selection.group = group;
-                selection.presentation = kaleidux_common::MorphPresentation { order, enter_ms };
+                selection.presentation = kaleidux_common::MorphPresentation {
+                    order,
+                    enter_ms,
+                    surface: surface.map(|layer| kaleidux_common::MorphSurface {
+                        layer,
+                        panel,
+                        keyboard,
+                    }),
+                };
                 selection.layout = layout.map(|columns| kaleidux_common::MorphLayout {
                     columns,
                     bounds: bounds.unwrap_or([0.04, 0.04, 0.92, 0.2]),
