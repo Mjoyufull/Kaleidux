@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Bridge basic scene, video and HTML selection from a linux-wallpaperengine GUI."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import time
+
+
+def installed_project(item):
+    if not item.isascii() or not item.isdecimal():
+        return Path(item).expanduser()
+    home = Path.home()
+    data = Path(os.environ.get("XDG_DATA_HOME", home / ".local/share"))
+    roots = [data / "Steam", home / ".steam/steam", home / ".steam/root",
+             home / ".var/app/com.valvesoftware.Steam/data/Steam"]
+    extra = []
+    for root in roots:
+        try:
+            with (root / "steamapps/libraryfolders.vdf").open("rb") as catalogue:
+                data = catalogue.read(2 * 1024 * 1024 + 1)
+            if len(data) > 2 * 1024 * 1024:
+                continue
+            extra.extend(Path(path.replace(r"\\", "\\").replace(r'\"', '"')) for path in
+                         re.findall(r'"path"\s+"((?:[^"\\]|\\.)*)"', data.decode("utf-8")))
+        except (OSError, UnicodeError):
+            pass
+    for root in roots + extra:
+        path = root / "steamapps/workshop/content/431960" / item
+        if path.is_dir():
+            return path
+    return Path(item)
+
+
+def project_metadata(path):
+    metadata = path / "project.json" if path.is_dir() else (
+        path if path.name == "project.json" else path.with_name("project.json")
+    )
+    try:
+        with metadata.open("rb") as source:
+            data = source.read(1024 * 1024 + 1)
+        if len(data) <= 1024 * 1024:
+            project = json.loads(data)
+            if isinstance(project, dict):
+                return project
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def declared_properties(project):
+    general = project.get("general")
+    props = general.get("properties") if isinstance(general, dict) else None
+    if not isinstance(props, dict):
+        return {}
+    return {name: field["value"] for name, field in props.items()
+            if isinstance(field, dict) and "value" in field}
+
+
+def property_changes(assignments, defaults):
+    values = {}
+    for assignment in assignments:
+        name, separator, value = assignment.partition("=")
+        if not separator or name not in defaults:
+            raise ValueError(f"Unknown property {name!r}. Use --list-properties.")
+        values[name] = value if isinstance(defaults[name], str) else json.loads(value.casefold() if value.casefold() in ("true", "false") else value)
+    return values
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--screen-root", metavar="OUTPUT")
+    cli.add_argument("--bg", metavar="PROJECT")
+    cli.add_argument("-l", "--list-properties", metavar="PROJECT")
+    cli.add_argument("--set-property", action="append", default=[], metavar="NAME=VALUE")
+    cli.add_argument("--silent", action="store_true")
+    cli.add_argument("--volume", type=int, choices=range(101), metavar="0–100")
+    args = cli.parse_args()
+    if args.list_properties:
+        properties = declared_properties(project_metadata(installed_project(args.list_properties)))
+        print(json.dumps([{"name": name, "value": value if isinstance(value, str) else json.dumps(value)}
+                          for name, value in properties.items()]))
+        return 0
+    if not args.bg:
+        cli.error("Select a Workshop ID or project with --bg")
+    release = Path(__file__).resolve().parents[1] / "target/release/kldctl"
+    ctl = os.environ.get("KLDCTL") or (str(release) if release.is_file() else "kldctl")
+    target = ["-o", args.screen_root] if args.screen_root else []
+    path = installed_project(args.bg)
+    project = project_metadata(path)
+    try:
+        updates = property_changes(args.set_property, declared_properties(project))
+    except ValueError as error:
+        cli.error(str(error))
+    html = project.get("type") == "web" or path.suffix.lower() in (".html", ".htm")
+    command = [ctl, "workshop", str(path), *target]
+    if not html:
+        for name, value in updates.items():
+            command.extend(("--property", f"{name}={json.dumps(value)}"))
+    child = subprocess.run(command, timeout=12)
+    if child.returncode:
+        return child.returncode
+    latest = None
+    end = time.monotonic() + 8
+    while time.monotonic() < end:
+        info = subprocess.check_output([ctl, "info", *target], timeout=4)
+        latest = json.loads(info)
+        if latest["source"] and not latest["loading"]:
+            break
+        time.sleep(.1)
+    if not latest or latest["loading"] or not latest["source"]:
+        cli.exit(1, "The selected wallpaper did not finish loading\n")
+    if html and (updates or args.volume is not None or args.silent):
+        command = [ctl, "web", json.dumps(updates), *target]
+        if args.silent or args.volume is not None:
+            command.extend(("--volume", str(0 if args.silent else args.volume)))
+        subprocess.run(command, timeout=8, check=True)
+    def stop(*_):
+        current = json.loads(subprocess.check_output([ctl, "info", *target], timeout=3))
+        if current["source"] == latest["source"]:
+            subprocess.run([ctl, "clear", *target], timeout=3)
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    while True:
+        signal.pause()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

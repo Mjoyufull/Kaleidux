@@ -50,13 +50,14 @@ Before contributing, please:
 
 Kaleidux is written in Rust. You will need:
 
-- **Rust 1.89+ stable** (NOT nightly)
+- **Rust 1.95+ stable** (NOT nightly)
   ```sh
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
   rustc --version  # Verify stable, not nightly
   ```
 - **Cargo** (comes with Rust)
 - **Git**
+- **Pango and Cairo development headers** (`libpango1.0-dev` and `libcairo2-dev` on Debian and Ubuntu).
 
 ### Optional Dependencies
 
