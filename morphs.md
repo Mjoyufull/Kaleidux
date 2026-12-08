@@ -305,8 +305,9 @@ The page receives full paths through `userDirectoryFilesAddedOrChanged`
 and `userDirectoryFilesRemoved` on load and after local edits. Start Kaleidux
 with `KLD_WEB_DESKTOP_MEDIA=1` and set `"kaleidux-media": true` under
 `general` in the project's `project.json` to send desktop media status,
-metadata, playback and timeline events to that page. Timeline values are
-sampled on MPRIS changes. [Wallpaper Engine web API](https://docs.wallpaperengine.io/en/web/audio/media.html)
+metadata, playback, timeline and local album art to that page. Timeline
+values are sampled on MPRIS changes. Album art is resized to fit within
+256×256. [Wallpaper Engine web API](https://docs.wallpaperengine.io/en/web/audio/media.html)
 
 ```sh
 ./target/release/kldctl workshop examples/scenes/web-clock

@@ -1,10 +1,12 @@
 """Render a local HTML page into offscreen RGBA frames requested on stdin."""
 
+import base64
 import json
 from itertools import islice
 import os
 from pathlib import Path
 import socket
+import stat
 import sys
 
 import gi
@@ -43,6 +45,8 @@ def main():
     directories = {}
     media_socket = None
     media_pending = b""
+    artwork_path = None
+    artwork_track = None
 
     def damaged(*_):
         nonlocal dirty
@@ -117,7 +121,7 @@ def main():
         updated()
 
     def receive_media(_fd, condition):
-        nonlocal media_pending, media_socket
+        nonlocal media_pending, media_socket, artwork_path, artwork_track
         try:
             chunk = media_socket.recv(16384)
             if not chunk:
@@ -132,6 +136,11 @@ def main():
                     fields = ("title", "artists", "album", "state", "position_us", "duration_us")
                     media = {field: track.get(field) for field in fields} if track else None
                     send_to_page("media", {"enabled": True, "track": media})
+                    identity = tuple(track.get(key) for key in ("player", "track_id", "title")) if track else None
+                    path = track.get("artwork_path") if track else None
+                    if identity != artwork_track or (path and path != artwork_path):
+                        artwork_track, artwork_path = identity, path
+                        send_to_page("thumbnail", media_thumbnail(path))
                 elif isinstance(message, dict) and "Error" in message:
                     raise ValueError(message["Error"])
             return True
@@ -143,6 +152,7 @@ def main():
         media_socket.close()
         media_socket = None
         send_to_page("media", {"enabled": False})
+        send_to_page("thumbnail", media_thumbnail(None))
         return False
 
     def watch_media():
@@ -248,6 +258,38 @@ def main():
         raise ValueError("HTML wallpaper exceeds 8 MiB")
     view.load_html(data.decode("utf-8-sig"), Path(path).as_uri())
     Gtk.main()
+
+
+def media_thumbnail(path):
+    empty = {"thumbnail": "", "primaryColor": "#000000", "secondaryColor": "#000000",
+             "tertiaryColor": "#000000", "textColor": "#ffffff", "highContrastColor": "#ffffff"}
+    if not path:
+        return empty
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as art:
+            info = os.fstat(art.fileno())
+            if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 8 * 1024 * 1024:
+                return empty
+            data = art.read(8 * 1024 * 1024 + 1)
+            if len(data) > 8 * 1024 * 1024:
+                return empty
+        stream = Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(data))
+        cover = GdkPixbuf.Pixbuf.new_from_stream_at_scale(stream, 256, 256, True, None)
+        valid, png = cover.save_to_bufferv("png", [], [])
+        if not valid:
+            return empty
+        samples = cover.scale_simple(3, 1, GdkPixbuf.InterpType.BILINEAR)
+        pixels = samples.get_pixels()
+        channels = samples.get_n_channels()
+        colors = [pixels[index * channels:index * channels + 3] for index in range(3)]
+        r, g, b = colors[1]
+        text = "#000000" if 0.299 * r + 0.587 * g + 0.114 * b >= 150 else "#ffffff"
+        return {"thumbnail": "data:image/png;base64," + base64.b64encode(png).decode("ascii"),
+                "primaryColor": "#" + colors[1].hex(), "secondaryColor": "#" + colors[0].hex(),
+                "tertiaryColor": "#" + colors[2].hex(), "textColor": text, "highContrastColor": text}
+    except (OSError, GLib.Error, ValueError):
+        return empty
 
 
 def project_settings(path):

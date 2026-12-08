@@ -6,7 +6,7 @@
     const mediaValues = new Map();
     const playback = {PLAYBACK_STOPPED: 0, PLAYBACK_PLAYING: 1, PLAYBACK_PAUSED: 2};
     window.wallpaperMediaIntegration = playback;
-    for (const kind of ["Status", "Properties", "Playback", "Timeline"]) {
+    for (const kind of ["Status", "Properties", "Playback", "Timeline", "Thumbnail"]) {
         const listeners = new Set();
         mediaListeners.set(kind, listeners);
         window[`wallpaperRegisterMedia${kind}Listener`] = (listener) => {
@@ -95,6 +95,13 @@
         if (target instanceof HTMLMediaElement) target.volume = playbackVolume / 100;
     }, true);
 
+    function publishMedia(kind, value) {
+        mediaValues.set(kind, value);
+        for (const listener of mediaListeners.get(kind)) {
+            try { listener(value); } catch (error) { console.error(error); }
+        }
+    }
+
     window.__kaleiduxWallpaper = {
         directory({name, added, removed}) {
             const listener = window.wallpaperPropertyListener;
@@ -110,11 +117,11 @@
                 Timeline: {position: (track?.position_us ?? 0) / 1e6,
                     duration: (track?.duration_us ?? 0) / 1e6},
             })) {
-                mediaValues.set(kind, value);
-                for (const listener of mediaListeners.get(kind)) {
-                    try { listener(value); } catch (error) { console.error(error); }
-                }
+                publishMedia(kind, value);
             }
+        },
+        thumbnail(value) {
+            publishMedia("Thumbnail", value);
         },
         start({fps, volume, paused, properties}) {
             updateVolume(volume);
