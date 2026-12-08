@@ -57,12 +57,22 @@ pub(super) fn decode(bytes: &[u8]) -> Result<RgbaImage> {
         Some(length) => Cow::Owned(decompress(payload, length)?),
         None => Cow::Borrowed(payload),
     };
+    anyhow::ensure!(
+        !(body >= 3 && payload.len() >= 12 && payload.get(4..8) == Some(b"ftyp")),
+        "Embedded video TEX requires video texture playback"
+    );
     let image = if image::guess_format(&payload).is_ok() {
         ordinary_image(&payload)?
     } else {
         match format {
-            0 => RgbaImage::from_raw(width, height, payload.into_owned())
-                .context("Invalid RGBA TEX size")?,
+            0 => {
+                anyhow::ensure!(
+                    payload.len() == width as usize * height as usize * 4,
+                    "Invalid RGBA TEX size"
+                );
+                RgbaImage::from_raw(width, height, payload.into_owned())
+                    .context("Invalid RGBA TEX size")?
+            }
             4 => decode_bc(width, height, b"DXT5", &payload)?,
             6 => decode_bc(width, height, b"DXT3", &payload)?,
             7 => decode_bc(width, height, b"DXT1", &payload)?,
@@ -140,4 +150,25 @@ fn decompress(input: &[u8], len: usize) -> Result<Vec<u8>> {
     let written = unsafe { expand(input.as_ptr(), output.as_mut_ptr(), src_size, len as i32) };
     anyhow::ensure!(written == len as i32, "Invalid compressed TEX mipmap");
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode;
+
+    #[test]
+    fn embedded_video_is_not_treated_as_raw_rgba() {
+        let mut texture = Vec::new();
+        texture.extend_from_slice(b"TEXV0005\0TEXI0001\0");
+        for field in [0_u32, 0, 1, 1, 1, 1, 0] {
+            texture.extend_from_slice(&field.to_le_bytes());
+        }
+        texture.extend_from_slice(b"TEXB0003\0");
+        for field in [1_u32, u32::MAX, 1, 1, 1, 0, 0, 12] {
+            texture.extend_from_slice(&field.to_le_bytes());
+        }
+        texture.extend_from_slice(b"\0\0\0\x0cftypmp42");
+        let error = decode(&texture).unwrap_err();
+        assert!(error.to_string().contains("Embedded video TEX"));
+    }
 }
