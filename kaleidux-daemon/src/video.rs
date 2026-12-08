@@ -180,6 +180,14 @@ fn should_abort_appsink_sample(
 }
 
 const NEVER_PUBLISHED_NS: u64 = u64::MAX;
+static BATTERY_PUBLISH_INTERVAL_NS: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn set_battery_publish_fps(fps: Option<u32>) {
+    BATTERY_PUBLISH_INTERVAL_NS.store(
+        publish_interval_ns(fps).unwrap_or_default(),
+        Ordering::Relaxed,
+    );
+}
 
 fn publish_interval_ns(max_publish_fps: Option<u32>) -> Option<u64> {
     let fps = max_publish_fps?;
@@ -190,9 +198,12 @@ fn publish_interval_ns(max_publish_fps: Option<u32>) -> Option<u64> {
 }
 
 fn should_publish_now(last_publish_ns: &AtomicU64, interval_ns: Option<u64>, now_ns: u64) -> bool {
-    let Some(interval_ns) = interval_ns else {
+    let interval_ns = interval_ns
+        .unwrap_or_default()
+        .max(BATTERY_PUBLISH_INTERVAL_NS.load(Ordering::Relaxed));
+    if interval_ns == 0 {
         return true;
-    };
+    }
     let previous = last_publish_ns.load(Ordering::Relaxed);
     if previous != NEVER_PUBLISHED_NS && now_ns.saturating_sub(previous) < interval_ns {
         return false;

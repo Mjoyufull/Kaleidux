@@ -54,7 +54,7 @@ fn stop_video_on_image_switch() -> bool {
     *STOP_VIDEO_ON_IMAGE_SWITCH
 }
 
-fn default_max_publish_fps(profile: VideoFpsProfile) -> Option<u32> {
+pub(crate) fn default_max_publish_fps(profile: VideoFpsProfile) -> Option<u32> {
     match profile {
         VideoFpsProfile::Low => Some(DEFAULT_LOW_POWER_MAX_PUBLISH_FPS),
         VideoFpsProfile::Medium => Some(DEFAULT_MEDIUM_MAX_PUBLISH_FPS),

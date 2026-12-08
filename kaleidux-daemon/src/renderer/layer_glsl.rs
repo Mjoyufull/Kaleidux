@@ -93,14 +93,19 @@ pub(super) fn translate(stage: LayerStage, source: &str) -> Result<String> {
     translate_fragment(stage, source, None)
 }
 
-pub(super) fn translate_shadertoy(source: &str, buffer: bool, cubes: [bool; 4]) -> Result<String> {
-    translate_fragment(LayerStage::Wallpaper, source, Some((buffer, cubes)))
+pub(super) fn translate_shadertoy(
+    source: &str,
+    buffer: bool,
+    cube: bool,
+    cubes: [bool; 4],
+) -> Result<String> {
+    translate_fragment(LayerStage::Wallpaper, source, Some((buffer, cube, cubes)))
 }
 
 fn translate_fragment(
     stage: LayerStage,
     source: &str,
-    shadertoy_buffer: Option<(bool, [bool; 4])>,
+    shadertoy_buffer: Option<(bool, bool, [bool; 4])>,
 ) -> Result<String> {
     let mut screen = String::new();
     let screen_shader = shadertoy_buffer.is_none() && uses_screen_texture(source);
@@ -175,7 +180,7 @@ fn translate_fragment(
         GLSL_WALLPAPER_SAMPLE
     };
     let mut default_sample = GLSL_SAMPLE.to_owned();
-    let sample = if let Some((_, cubes)) = shadertoy_buffer {
+    let sample = if let Some((_, _, cubes)) = shadertoy_buffer {
         let mut sample = sample.to_owned();
         for (channel, binding) in [(1, 6), (2, 7), (3, 8)] {
             sample = sample.replace(
@@ -208,11 +213,31 @@ fn translate_fragment(
     } else {
         sample.to_owned()
     };
-    let entry = if shadertoy_buffer.is_some()
+    let entry = if shadertoy_buffer.is_some_and(|(_, cube, _)| cube) {
+        r#"
+layout(location = 0) out vec4 kld_colour;
+void main() {
+    vec2 q = 2.0 * kld_uv - 1.0;
+    int face = int(kld_frame.timing.z);
+    vec3 ray;
+    switch (face) {
+        case 0: ray = vec3(1.0, -q.y, -q.x); break;
+        case 1: ray = vec3(-1.0, -q.y, q.x); break;
+        case 2: ray = vec3(q.x, 1.0, q.y); break;
+        case 3: ray = vec3(q.x, -1.0, -q.y); break;
+        case 4: ray = vec3(q.x, -q.y, 1.0); break;
+        default: ray = vec3(-q.x, -q.y, -1.0); break;
+    }
+    mainCubemap(kld_colour, vec2(kld_uv.x, 1.0 - kld_uv.y) * kld_frame.size,
+        vec3(0.0), normalize(ray));
+}
+"#
+        .to_owned()
+    } else if shadertoy_buffer.is_some()
         || body.contains("mainImage(")
         || body.contains("mainImage (")
     {
-        let coordinates = if shadertoy_buffer.is_some_and(|(buffer, _)| buffer) {
+        let coordinates = if shadertoy_buffer.is_some_and(|(buffer, _, _)| buffer) {
             "kld_uv"
         } else {
             "vec2(kld_uv.x, 1.0 - kld_uv.y)"

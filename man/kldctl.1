@@ -70,6 +70,12 @@ Actions include play, pause, play-pause, stop, next, previous, seek SECONDS,
 seek-to SECONDS, shuffle on|off and repeat off|track|playlist.
 Seek is relative and accepts negative seconds.
 .TP
+.B player-watch [--player NAME]
+Print the initial desktop player snapshot and updates from MPRIS as JSON lines.
+.TP
+.B window-watch
+Print the initial desktop window list and updates from Hyprland or Sway as JSON lines.
+.TP
 .B layers [-o OUTPUT]
 Report the active stacks and animation rates.
 .TP

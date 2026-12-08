@@ -1,4 +1,4 @@
-//! Prepares the bounded GPU path for Workshop sphere emitters.
+//! Prepares bounded Workshop particle emitters for the GPU.
 
 use super::workshop::{number, vector};
 use crate::renderer::layer_source::{PreparedLayer, prepare_particle_layer};
@@ -23,21 +23,49 @@ fn range(data: &Value, default: [f64; 2], limits: [f64; 2]) -> [f64; 2] {
     [from, to]
 }
 
-pub(super) fn emitter(
+pub(super) fn emitters(
     name: &str,
     preset: &Value,
     object: &Value,
     bitmap: Option<RgbaImage>,
-    [width, height]: [f64; 2],
-) -> Result<PreparedLayer> {
+    canvas: [f64; 2],
+) -> Result<Vec<PreparedLayer>> {
     let emitters = preset["emitter"]
         .as_array()
         .context("Missing particle emitters")?;
+    let mut sources = emitters
+        .iter()
+        .filter(|source| {
+            matches!(source["name"].as_str(), Some("sphererandom" | "boxrandom"))
+                && number(&source["rate"]).unwrap_or(8.0) > 0.0
+        })
+        .take(4)
+        .peekable();
+    let mut bitmap = bitmap;
+    let mut layers = Vec::new();
+    while let Some(source) = sources.next() {
+        let texture = if sources.peek().is_none() {
+            bitmap.take()
+        } else {
+            bitmap.clone()
+        };
+        layers.push(emitter(name, preset, source, object, texture, canvas)?);
+    }
     ensure!(
-        emitters.len() == 1 && emitters[0]["name"] == "sphererandom",
-        "Expected one sphere emitter"
+        !layers.is_empty(),
+        "Particle system has no supported emitters"
     );
-    let source = &emitters[0];
+    Ok(layers)
+}
+
+fn emitter(
+    name: &str,
+    preset: &Value,
+    source: &Value,
+    object: &Value,
+    bitmap: Option<RgbaImage>,
+    [width, height]: [f64; 2],
+) -> Result<PreparedLayer> {
     let rate = number(&source["rate"]).unwrap_or(8.0).clamp(0.0, 256.0);
     ensure!(rate > 0.0, "Particle emitter has zero rate");
     let max_count = number(&preset["maxcount"])
@@ -62,6 +90,13 @@ pub(super) fn emitter(
     let radius1 = number(&source["distancemax"])
         .unwrap_or(40.0)
         .clamp(radius0, 4096.0);
+    let box_emitter = source["name"] == "boxrandom";
+    let [box_x0, box_y0] = vector::<2>(&source["distancemin"])
+        .unwrap_or([radius0; 2])
+        .map(|value| value.clamp(0.0, 4096.0));
+    let [box_x1, box_y1] = vector::<2>(&source["distancemax"])
+        .unwrap_or([radius1; 2])
+        .map(|value| value.clamp(0.0, 4096.0));
     let [x, y] = vector(&object["origin"]).unwrap_or([width * 0.5, height * 0.5]);
     let [ox, oy] = vector(&source["origin"]).unwrap_or([0.0; 2]);
     let velocity = entry(preset, "initializer", "velocityrandom");
@@ -83,6 +118,9 @@ pub(super) fn emitter(
          const PARTICLE_LIFE: vec2<f32> = vec2<f32>({life0:.6}, {life1:.6});\n\
          const PARTICLE_SIZE: vec2<f32> = vec2<f32>({size0:.6}, {size1:.6});\n\
          const PARTICLE_RADIUS: vec2<f32> = vec2<f32>({radius0:.6}, {radius1:.6});\n\
+         const PARTICLE_BOX: bool = {box_emitter};\n\
+         const PARTICLE_BOX_MIN: vec2<f32> = vec2<f32>({box_x0:.6}, {box_y0:.6});\n\
+         const PARTICLE_BOX_MAX: vec2<f32> = vec2<f32>({box_x1:.6}, {box_y1:.6});\n\
          const PARTICLE_VELOCITY_MIN: vec2<f32> = vec2<f32>({vx0:.6}, {:.6});\n\
          const PARTICLE_VELOCITY_MAX: vec2<f32> = vec2<f32>({vx1:.6}, {:.6});\n\
          const PARTICLE_GRAVITY: vec2<f32> = vec2<f32>({gx:.6}, {:.6});\n\

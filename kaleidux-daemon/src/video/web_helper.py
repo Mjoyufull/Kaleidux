@@ -1,8 +1,10 @@
 """Render a local HTML page into offscreen RGBA frames requested on stdin."""
 
 import json
+from itertools import islice
 import os
 from pathlib import Path
+import socket
 import sys
 
 import gi
@@ -10,7 +12,7 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("WebKit2", "4.1")
 gi.require_version("GdkPixbuf", "2.0")
-from gi.repository import GdkPixbuf, GLib, Gtk, WebKit2
+from gi.repository import GdkPixbuf, Gio, GLib, Gtk, WebKit2
 
 
 def main():
@@ -37,6 +39,10 @@ def main():
     dirty = True
     pending = b""
     paused = True
+    project = project_settings(Path(path))
+    directories = {}
+    media_socket = None
+    media_pending = b""
 
     def damaged(*_):
         nonlocal dirty
@@ -74,6 +80,97 @@ def main():
         js = f"globalThis.__kaleiduxWallpaper.{method}({json.dumps(value, separators=(',', ':'))})"
         view.evaluate_javascript(js, -1, None, None, None, None, None)
 
+    def update_directory(name, value):
+        previous = directories.pop(name, None)
+        if previous:
+            previous[0].cancel()
+        previous_files = previous[1] if previous else set()
+        root = Path(path).parent.resolve()
+        try:
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError
+            directory = (root / value).resolve()
+            if not directory.is_relative_to(root) or not directory.is_dir():
+                raise ValueError
+            monitor = Gio.File.new_for_path(str(directory)).monitor_directory(Gio.FileMonitorFlags.NONE, None)
+        except (TypeError, ValueError, OSError, GLib.Error):
+            send_to_page("directory", {"name": name, "added": [], "removed": sorted(previous_files)})
+            return
+
+        def updated(_monitor=None, source=None, _target=None, _event=None):
+            if name not in directories or directories[name][0] != monitor:
+                return
+            old = directories[name][1]
+            try:
+                with os.scandir(directory) as entries:
+                    files = {entry.path for entry in islice(entries, 512)
+                             if entry.is_file(follow_symlinks=False)}
+            except OSError:
+                files = set()
+            changed = {source.get_path()} & files if source else set()
+            directories[name] = monitor, files
+            if files != old or changed:
+                send_to_page("directory", {"name": name, "added": sorted((files - old) | changed),
+                                           "removed": sorted(old - files)})
+        directories[name] = monitor, previous_files
+        monitor.connect("changed", updated)
+        updated()
+
+    def receive_media(_fd, condition):
+        nonlocal media_pending, media_socket
+        try:
+            chunk = media_socket.recv(16384)
+            if not chunk:
+                raise ConnectionError("Player subscription closed")
+            *lines, media_pending = (media_pending + chunk).split(b"\n")
+            if len(media_pending) > 256 * 1024:
+                raise ValueError("Player event exceeds limit")
+            for line in lines:
+                message = json.loads(line)
+                if isinstance(message, dict) and "MediaPlayer" in message:
+                    track = message["MediaPlayer"]
+                    fields = ("title", "artists", "album", "state", "position_us", "duration_us")
+                    media = {field: track.get(field) for field in fields} if track else None
+                    send_to_page("media", {"enabled": True, "track": media})
+                elif isinstance(message, dict) and "Error" in message:
+                    raise ValueError(message["Error"])
+            return True
+        except BlockingIOError:
+            if not condition & GLib.IO_HUP:
+                return True
+        except (OSError, ValueError):
+            pass
+        media_socket.close()
+        media_socket = None
+        send_to_page("media", {"enabled": False})
+        return False
+
+    def watch_media():
+        nonlocal media_socket
+        if project.get("kaleidux-media") is True and os.environ.get("KLD_WEB_DESKTOP_MEDIA") == "1":
+            runtime = os.environ.get("XDG_RUNTIME_DIR")
+            address = Path(runtime) / "kaleidux.sock" if runtime else Path("/tmp") / f"kaleidux-{os.environ.get('USER', 'kaleidux')}.sock"
+            with_socket = socket.socket(socket.AF_UNIX)
+            try:
+                with_socket.settimeout(.1)
+                with_socket.connect(str(address))
+                with_socket.sendall(b'{"method":"media_player_watch"}\n')
+                with_socket.setblocking(False)
+            except OSError:
+                with_socket.close()
+            else:
+                media_socket = with_socket
+                GLib.io_add_watch(media_socket.fileno(), GLib.PRIORITY_DEFAULT,
+                                  GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, receive_media)
+                return
+        send_to_page("media", {"enabled": False})
+
+    def directory_values(values):
+        for name, value in values.items():
+            property = project.get("properties", {}).get(name)
+            if isinstance(property, dict) and property.get("type") == "directory":
+                update_directory(name, value)
+
     def dispatch_request(message):
         nonlocal dirty, requested, paused, volume
         if message in (b"P", b"C"):
@@ -93,6 +190,7 @@ def main():
                 volume = values["volume"]
                 view.set_is_muted(paused or volume == 0)
             send_to_page("input", values)
+            directory_values(values.get("properties", {}))
             dirty = True
             GLib.timeout_add(8, capture)
 
@@ -113,9 +211,15 @@ def main():
     def on_load(_view, event):
         nonlocal loaded
         if event == WebKit2.LoadEvent.FINISHED:
+            first = not loaded
             loaded = True
+            properties = {name: item["value"] for name, item in project.get("properties", {}).items()
+                          if isinstance(item, dict) and "value" in item}
             send_to_page("start", {"fps": fps, "volume": volume, "paused": paused,
-                                   "properties": project_properties(Path(path))})
+                                   "properties": {name: {"value": value} for name, value in properties.items()}})
+            directory_values(properties)
+            if first:
+                watch_media()
             if requested:
                 GLib.timeout_add(30, capture)
 
@@ -146,7 +250,7 @@ def main():
     Gtk.main()
 
 
-def project_properties(path):
+def project_settings(path):
     project = path.parent / "project.json"
     if not project.is_file():
         return {}
@@ -154,13 +258,11 @@ def project_properties(path):
         with project.open("rb") as source:
             data = source.read(1024 * 1024 + 1)
         if len(data) <= 1024 * 1024:
-            properties = json.loads(data).get("general", {}).get("properties", {})
-            if isinstance(properties, dict):
-                return {
-                    key: {"value": item["value"]}
-                    for key, item in properties.items()
-                    if isinstance(item, dict) and "value" in item
-                }
+            settings = json.loads(data).get("general", {})
+            if isinstance(settings, dict):
+                if not isinstance(settings.get("properties"), dict):
+                    settings["properties"] = {}
+                return settings
     except (ValueError, OSError, AttributeError):
         pass
     return {}

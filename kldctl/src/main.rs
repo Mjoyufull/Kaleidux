@@ -120,6 +120,14 @@ enum Commands {
         #[arg(short, long)]
         output: Option<String>,
     },
+    /// Print desktop player state changes as JSON lines
+    PlayerWatch {
+        /// Target a specific MPRIS player by name or full bus name
+        #[arg(long)]
+        player: Option<String>,
+    },
+    /// Print changing desktop window state as JSON lines
+    WindowWatch,
     /// Read or control the active desktop media player
     Player {
         /// Target a specific MPRIS player by name or full bus name
@@ -661,6 +669,8 @@ async fn run() -> anyhow::Result<()> {
         }),
         Commands::History { output } => Request::History { output },
         Commands::MorphWatch { output } => Request::MorphWatch { output },
+        Commands::PlayerWatch { player } => Request::MediaPlayerWatch { player },
+        Commands::WindowWatch => Request::WindowWatch,
         Commands::Player { player, action } => Request::MediaPlayer(MediaPlayerRequest {
             player,
             action: match action.unwrap_or(PlayerSubcommand::Status) {
@@ -713,8 +723,13 @@ async fn run() -> anyhow::Result<()> {
             let req_json = serde_json::to_string(&request)?;
             stream.write_all(req_json.as_bytes()).await?;
             stream.write_all(b"\n").await?;
-            if matches!(request, Request::MorphWatch { .. }) {
-                return layers::watch_morphs(stream).await;
+            if matches!(
+                request,
+                Request::MorphWatch { .. }
+                    | Request::MediaPlayerWatch { .. }
+                    | Request::WindowWatch
+            ) {
+                return layers::watch_events(stream).await;
             }
             if let Some(file) = frame_file {
                 return wallpaper_data::read_png(stream, file).await;

@@ -99,6 +99,7 @@ script-tick-interval = 1
 # [global.battery]
 # pause-below = 20
 # pause-on-battery = false
+# video-fps = "low" # Cap FFmpeg, GStreamer and composed mpv playback while on battery.
 
 # ┌─────────────────────────────────────────────────────────────────────────────┐
 # │  DEFAULT OUTPUT SETTINGS (applies to all outputs unless overridden)         │

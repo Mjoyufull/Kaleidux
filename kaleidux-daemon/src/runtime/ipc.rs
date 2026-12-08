@@ -6,6 +6,16 @@ use tokio::net::UnixStream;
 use tokio::sync::broadcast;
 use tracing::warn;
 
+pub(super) async fn write_line(
+    stream: &mut UnixStream,
+    value: &impl serde::Serialize,
+    write_timeout: std::time::Duration,
+) -> std::io::Result<()> {
+    let mut line = serde_json::to_vec(value)?;
+    line.push(b'\n');
+    tokio::time::timeout(write_timeout, stream.write_all(&line)).await?
+}
+
 pub(crate) async fn write_response(
     stream: &mut tokio::net::UnixStream,
     response: Response,
@@ -23,7 +33,7 @@ pub(crate) async fn watch_morphs(
     write_timeout: std::time::Duration,
 ) -> std::io::Result<()> {
     let output = output.filter(|output| output != "all" && output != "*");
-    tokio::time::timeout(write_timeout, stream.write_all(b"\"Ok\"\n")).await??;
+    write_line(&mut stream, &Response::Ok, write_timeout).await?;
     let mut disconnected = [0];
     loop {
         let event = tokio::select! {
@@ -36,9 +46,7 @@ pub(crate) async fn watch_morphs(
         if output.as_ref().is_some_and(|name| name != &event.output) {
             continue;
         }
-        let mut line = serde_json::to_vec(&event)?;
-        line.push(b'\n');
-        tokio::time::timeout(write_timeout, stream.write_all(&line)).await??;
+        write_line(&mut stream, &event, write_timeout).await?;
     }
 }
 

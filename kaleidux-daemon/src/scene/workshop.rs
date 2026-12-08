@@ -103,13 +103,17 @@ pub(super) fn load(path: &Path, overrides: properties::Properties) -> Result<Vec
         }
         let object = resolve_object(object, &values);
         match load_object(&mut assets, &object, canvas) {
-            Ok(Some(layer)) => {
-                if let Err(error) = push_layer(&mut layers, layer) {
-                    first_error.get_or_insert(error);
-                    failed += 1;
+            Ok(object_layers) => {
+                if object_layers.is_empty() {
+                    unsupported += 1;
+                }
+                for layer in object_layers {
+                    if let Err(error) = push_layer(&mut layers, layer) {
+                        first_error.get_or_insert(error);
+                        failed += 1;
+                    }
                 }
             }
-            Ok(None) => unsupported += 1,
             Err(error) => {
                 first_error.get_or_insert(error);
                 failed += 1;
@@ -159,10 +163,10 @@ fn load_object(
     assets: &mut Assets,
     object: &Value,
     canvas: [f64; 2],
-) -> Result<Option<PreparedLayer>> {
+) -> Result<Vec<PreparedLayer>> {
     let alpha = number(&object["alpha"]).unwrap_or(1.0).clamp(0.0, 1.0);
     if alpha == 0.0 {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     if let Some(preset) = field(&object["particle"]).as_str() {
         let recipe = assets.json(preset)?;
@@ -173,9 +177,11 @@ fn load_object(
         } else {
             (None, is_additive(&recipe["blending"]))
         };
-        let mut layer = particles::emitter(preset, &recipe, object, sprite, canvas)?;
-        layer.additive = additive || object_additive(object);
-        return Ok(Some(layer));
+        let mut layers = particles::emitters(preset, &recipe, object, sprite, canvas)?;
+        for layer in &mut layers {
+            layer.additive = additive || object_additive(object);
+        }
+        return Ok(layers);
     }
     if let Some(text) = field(&object["text"])
         .as_str()
@@ -193,7 +199,7 @@ fn load_object(
             (h / height).clamp(0.0, 1.0 - top),
         ];
         if rect[2] <= 0.0 || rect[3] <= 0.0 {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let [r, g, b] = vector(&object["color"])
             .unwrap_or([1.0; 3])
@@ -204,16 +210,19 @@ fn load_object(
             .as_str()
             .filter(|font| !font.contains(['/', '\\']))
             .unwrap_or("Sans 32");
-        return prepare_scene_label(text, font, &colour, rect.map(|value| value as f32)).map(Some);
+        return prepare_scene_label(text, font, &colour, rect.map(|value| value as f32))
+            .map(|layer| vec![layer]);
     }
     let Some(source) = field(&object["image"]).as_str() else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let asset = resolve_sprite(assets, source)?;
     let bytes = assets.read(&asset.texture, MAX_ASSET_BYTES)?;
     let image = texture::decode(&bytes)
         .with_context(|| format!("Unsupported scene texture {:?}", asset.texture))?;
-    sprite(asset, image, object, canvas, alpha)
+    Ok(sprite(asset, image, object, canvas, alpha)?
+        .into_iter()
+        .collect())
 }
 
 fn resolve_sprite(assets: &mut Assets, source: &str) -> Result<SpriteAsset> {

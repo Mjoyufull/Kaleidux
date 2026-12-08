@@ -16,7 +16,7 @@ class PlayerState:
         self.directory = directory
         self.track = None
         self.generation = 0
-        self.last_seen = 0.0
+        self.missing_since = None
         self.art_source = None
         self.art_path = None
         self.art_revision = 0
@@ -77,17 +77,33 @@ class PlayerState:
                 self.position_time = now
             elif rate != previous_rate:
                 self.position, self.position_time = before, now
+        return self._estimated_position(raw, now)
+
+    def _estimated_position(self, raw, now):
+        rate = (raw.get("rate") or 1) if raw["state"] == "playing" else 0
         elapsed = round((now - self.position_time) * rate * 1_000_000)
         value = self.position + elapsed
         return min(value, raw["duration_us"]) if raw["duration_us"] else value
 
+    def current(self):
+        now = monotonic()
+        if self.track:
+            if self.missing_since is not None and now - self.missing_since > TRACK_GRACE:
+                self.track = None
+                return None
+            return {**self.track, "position_us": self._estimated_position(self.track, now)}
+        return None
+
     def update(self, raw, now=None):
         now = monotonic() if now is None else now
         if raw is None:
-            if now - self.last_seen <= TRACK_GRACE:
+            if self.missing_since is None:
+                self.missing_since = now
+            if now - self.missing_since <= TRACK_GRACE:
                 return self.track
             self.track = None
             return None
+        self.missing_since = None
         new = self._new_track(raw)
         if new:
             self.generation += 1
@@ -102,5 +118,4 @@ class PlayerState:
         position = self._position(raw, now, new)
         self.track = {**raw, "position_us": position, "artwork_path": str(self.art_path) if self.art_path else None,
                       "generation": self.generation}
-        self.last_seen = now
         return self.track

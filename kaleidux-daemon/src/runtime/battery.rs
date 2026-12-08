@@ -2,6 +2,7 @@
 
 use super::commands::{pause_active_video_players, resume_active_video_players};
 use crate::main_loop::MainLoopContext;
+use crate::orchestration::VideoFpsProfile;
 use kaleidux_common::PowerStatus;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,8 @@ pub(crate) struct BatteryPolicy {
     pause_on_battery: bool,
     #[serde(default, deserialize_with = "percent")]
     pause_below: Option<u8>,
+    #[serde(default)]
+    video_fps: Option<VideoFpsProfile>,
 }
 
 fn percent<'de, D>(deserializer: D) -> Result<Option<u8>, D::Error>
@@ -135,6 +138,13 @@ impl MainLoopContext {
         let Some(pause) = pause else {
             return;
         };
+        let fps = self
+            .monitor_manager
+            .battery_policy()
+            .filter(|_| self.battery.sample.on_battery == Some(true))
+            .and_then(|policy| policy.video_fps)
+            .and_then(crate::content::switch::default_max_publish_fps);
+        crate::video::set_battery_publish_fps(fps);
         if !self.monitor_manager.set_battery_paused(pause) {
             return;
         }

@@ -14,6 +14,7 @@ full = [
     "wallpaper-web",
     "retroarch-shaders",
     "desktop-player",
+    "desktop-windows",
     "backend-appsink",
     "backend-mpv",
     "backend-ffmpeg",
@@ -25,6 +26,7 @@ wayland-only = [
     "wallpaper-web",
     "retroarch-shaders",
     "desktop-player",
+    "desktop-windows",
     "backend-appsink",
     "backend-mpv",
     "backend-ffmpeg",
@@ -34,6 +36,7 @@ minimal-static = ["display-wayland"]
 network-sources = []
 wallpaper-web = []
 desktop-player = ["dep:gio"]
+desktop-windows = []
 retroarch-shaders = [
     "dep:librashader-common",
     "dep:librashader-pack",

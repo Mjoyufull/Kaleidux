@@ -12,9 +12,10 @@ import selectors
 import subprocess
 import sys
 import tempfile
+from time import monotonic
 
 
-from morph_ipc import client_binary, exchange, socket_path
+from morph_ipc import Subscription, client_binary, exchange, socket_path
 from player_layout import in_rect, load_layout
 from player_lyrics import Lyrics
 from player_state import PlayerState
@@ -218,16 +219,35 @@ def show_player(args, provider, actions, state):
     socket = args.socket or socket_path()
     with subprocess.Popen(watch, stdout=subprocess.PIPE) as watcher, selectors.DefaultSelector() as events:
         events.register(watcher.stdout, selectors.EVENT_READ)
+        try:
+            player_events = Subscription(socket, "media_player_watch", {"player": args.player})
+        except (OSError, ValueError):
+            player_events = None
+        responses = player_events.initial if player_events else []
+        # Sample periodically for players that omit some MPRIS notifications.
+        next_sample = monotonic() + 8 if player_events else 0
+        if player_events:
+            events.register(player_events.connection, selectors.EVENT_READ)
         pending = b""
         try:
             while True:
                 try:
-                    track = state.update(player_request(socket, args.player))
+                    for response in responses:
+                        if "MediaPlayer" in response:
+                            state.update(response["MediaPlayer"])
+                        elif "Error" in response:
+                            raise ValueError(response["Error"])
+                    if not player_events or monotonic() >= next_sample:
+                        state.update(player_request(socket, args.player))
                     status_error = None
                 except (OSError, ValueError) as error:
                     if str(error) != status_error:
                         status_error = str(error)
                         print(f"player-morph: {status_error}", file=sys.stderr)
+                if responses or monotonic() >= next_sample:
+                    next_sample = monotonic() + 8
+                responses = []
+                track = state.current()
                 player = track["player"] if track else None
                 next_generation = track["generation"] if track else None
                 if next_generation != generation:
@@ -258,7 +278,15 @@ def show_player(args, provider, actions, state):
                         last_progress = generation, progress
                 else:
                     last_progress = None
-                if not events.select(.30 if track and track["state"] == "playing" else .75):
+                ready = {key.fileobj for key, _ in events.select(.30 if track and track["state"] == "playing" else .75)}
+                if player_events and player_events.connection in ready:
+                    try:
+                        responses = player_events.read()
+                    except (OSError, ValueError):
+                        events.unregister(player_events.connection)
+                        player_events.close()
+                        player_events = None
+                if watcher.stdout not in ready:
                     continue
                 chunk = os.read(watcher.stdout.fileno(), 4096)
                 if not chunk:
@@ -291,6 +319,8 @@ def show_player(args, provider, actions, state):
                     except (OSError, ValueError) as error:
                         print(f"player-morph: {error}", file=sys.stderr)
         finally:
+            if player_events:
+                player_events.close()
             if watcher.poll() is None:
                 watcher.terminate()
             for group, (order, _, layers) in groups.items():

@@ -290,9 +290,11 @@ impl MainLoopContext {
         let ipc_permits = Arc::new(tokio::sync::Semaphore::new(IPC_CONCURRENCY_LIMIT));
         let frame_export = Arc::new(tokio::sync::Semaphore::new(1));
         let desktop_player = crate::runtime::media_player::Client::new();
+        let desktop_windows = crate::runtime::window_watch::Client::default();
         let (morph_events, _) = tokio::sync::broadcast::channel(64);
         let morph_events_ipc = morph_events.clone();
         let morph_watch_slots = Arc::new(tokio::sync::Semaphore::new(8));
+        let desktop_watch_slots = Arc::new(tokio::sync::Semaphore::new(8));
         tokio::spawn(async move {
             loop {
                 let permit = match ipc_permits.clone().acquire_owned().await {
@@ -304,8 +306,10 @@ impl MainLoopContext {
                         let cmd_tx = cmd_tx_clone.clone();
                         let frame_export = frame_export.clone();
                         let desktop_player = desktop_player.clone();
+                        let desktop_windows = desktop_windows.clone();
                         let morph_events = morph_events_ipc.clone();
                         let morph_watch_slots = morph_watch_slots.clone();
+                        let desktop_watch_slots = desktop_watch_slots.clone();
                         tokio::spawn(async move {
                             let _permit = permit;
                             const MAX_MESSAGE_SIZE: usize = 8192;
@@ -362,6 +366,42 @@ impl MainLoopContext {
                                     crate::runtime::ipc::write_response(&mut stream, response),
                                 )
                                 .await;
+                                return;
+                            }
+                            if matches!(
+                                req,
+                                Request::MediaPlayerWatch { .. } | Request::WindowWatch
+                            ) {
+                                let Ok(_slot) = desktop_watch_slots.try_acquire_owned() else {
+                                    let subject = if matches!(req, Request::WindowWatch) {
+                                        "Desktop window"
+                                    } else {
+                                        "Desktop player"
+                                    };
+                                    let _ = tokio::time::timeout(
+                                        IPC_RESPONSE_TIMEOUT,
+                                        crate::runtime::ipc::write_response(
+                                            &mut stream,
+                                            Response::Error(format!(
+                                                "{subject} watcher limit reached"
+                                            )),
+                                        ),
+                                    )
+                                    .await;
+                                    return;
+                                };
+                                drop(_permit);
+                                let _ = match req {
+                                    Request::MediaPlayerWatch { player } => {
+                                        desktop_player
+                                            .watch(stream, player, IPC_RESPONSE_TIMEOUT)
+                                            .await
+                                    }
+                                    Request::WindowWatch => {
+                                        desktop_windows.watch(stream, IPC_RESPONSE_TIMEOUT).await
+                                    }
+                                    _ => unreachable!("matched desktop subscription"),
+                                };
                                 return;
                             }
                             let _frame_export = if matches!(req, Request::Frame(_)) {

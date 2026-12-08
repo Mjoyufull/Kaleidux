@@ -33,7 +33,12 @@ fn kld_vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
     }
     let radius = mix(PARTICLE_RADIUS.x, PARTICLE_RADIUS.y, sqrt(seed(id + 7u)));
     let direction = seed(id + 13u) * 6.283185307;
-    let offset = radius * vec2<f32>(cos(direction), sin(direction));
+    var offset = radius * vec2<f32>(cos(direction), sin(direction));
+    if PARTICLE_BOX {
+        let spread = mix(PARTICLE_BOX_MIN, PARTICLE_BOX_MAX, vec2(seed(id + 7u), seed(id + 13u)));
+        offset = spread * vec2(select(-1.0, 1.0, seed(id + 31u) < 0.5),
+            select(-1.0, 1.0, seed(id + 37u) < 0.5));
+    }
     let velocity = mix(PARTICLE_VELOCITY_MIN, PARTICLE_VELOCITY_MAX, vec2<f32>(seed(id + 19u), seed(id + 23u)));
     let size = mix(PARTICLE_SIZE.x, PARTICLE_SIZE.y, seed(id + 27u));
     let point = (PARTICLE_ORIGIN + offset + velocity * elapsed + 0.5 * PARTICLE_GRAVITY * elapsed * elapsed

@@ -4,7 +4,7 @@ use super::WgpuContext;
 use super::layer_pipeline::{
     FILTER_FORMAT, LayerFrame, asset_view, frame_uniform, pipeline, texture_entry, uniform_entry,
 };
-use super::layer_shadertoy::{Channel, ChannelSource, IMAGE, PreparedToy};
+use super::layer_shadertoy::{CUBE, Channel, ChannelSource, IMAGE, PreparedToy, video};
 use super::layers::{begin_pass, draw};
 
 const BUFFER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -15,7 +15,7 @@ const SAMPLER_BINDINGS: [u32; 4] = [2, 6, 7, 8];
 pub(super) struct Feedback {
     passes: Vec<Pass>,
     image_intermediate: Option<wgpu::RenderPipeline>,
-    textures: Vec<wgpu::TextureView>,
+    textures: Vec<ChannelTexture>,
     empty: wgpu::TextureView,
     audio: Option<AudioTexture>,
     samplers: [wgpu::Sampler; 4],
@@ -23,6 +23,73 @@ pub(super) struct Feedback {
 }
 
 const SAMPLES: usize = 512;
+
+struct ChannelTexture {
+    view: wgpu::TextureView,
+    video: Option<VideoTexture>,
+}
+
+struct VideoTexture {
+    clip: video::Clip,
+    texture: wgpu::Texture,
+    uploaded: Option<usize>,
+}
+
+impl VideoTexture {
+    const SIZE: wgpu::Extent3d = wgpu::Extent3d {
+        width: video::WIDTH,
+        height: video::HEIGHT,
+        depth_or_array_layers: 1,
+    };
+
+    fn create(
+        ctx: &WgpuContext,
+        clip: &video::Clip,
+        format: wgpu::TextureFormat,
+    ) -> ChannelTexture {
+        let texture = ctx.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Shadertoy video channel"),
+            size: Self::SIZE,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        ChannelTexture {
+            view: texture.create_view(&Default::default()),
+            video: Some(Self {
+                clip: clip.clone(),
+                texture,
+                uploaded: None,
+            }),
+        }
+    }
+
+    fn update(&mut self, ctx: &WgpuContext, seconds: f32) {
+        let index = self.clip.index(seconds);
+        if self.uploaded == Some(index) {
+            return;
+        }
+        ctx.write_texture(
+            wgpu::ImageCopyTexture {
+                texture: &self.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            self.clip.frame(index),
+            wgpu::ImageDataLayout {
+                offset: 0,
+                bytes_per_row: Some(video::WIDTH * 4),
+                rows_per_image: Some(video::HEIGHT),
+            },
+            Self::SIZE,
+        );
+        self.uploaded = Some(index);
+    }
+}
 
 struct AudioTexture {
     texture: wgpu::Texture,
@@ -36,18 +103,24 @@ struct Pass {
     channels: [Channel; 4],
     feedback: bool,
     pipeline: wgpu::RenderPipeline,
-    uniform: wgpu::Buffer,
+    uniforms: Vec<wgpu::Buffer>,
 }
 
 struct Targets {
     output_size: [u32; 2],
     buffer_size: [u32; 2],
-    buffers: [Vec<wgpu::TextureView>; IMAGE],
-    bindings: Vec<Vec<wgpu::BindGroup>>,
+    cube_size: u32,
+    buffers: [Vec<BufferTarget>; IMAGE],
+    bindings: Vec<Vec<Vec<wgpu::BindGroup>>>,
     frame: Option<u32>,
     seconds: f32,
     delta: f32,
     bytes: u64,
+}
+
+struct BufferTarget {
+    sample: wgpu::TextureView,
+    faces: Vec<wgpu::TextureView>,
 }
 
 impl Feedback {
@@ -76,7 +149,10 @@ impl Feedback {
                 )];
                 entries.extend(TEXTURE_BINDINGS.into_iter().zip(pass.channels).map(
                     |(binding, channel)| {
-                        let view_dimension = if matches!(channel.source, ChannelSource::Cube(_)) {
+                        let view_dimension = if matches!(
+                            channel.source,
+                            ChannelSource::Cube(_) | ChannelSource::CubeBuffer
+                        ) {
                             wgpu::TextureViewDimension::Cube
                         } else {
                             wgpu::TextureViewDimension::D2
@@ -132,7 +208,9 @@ impl Feedback {
                         &pass.layer,
                         true,
                     ),
-                    uniform: frame_uniform(ctx),
+                    uniforms: (0..if pass.order == CUBE { 6 } else { 1 })
+                        .map(|_| frame_uniform(ctx))
+                        .collect(),
                 }
             })
             .collect();
@@ -151,11 +229,15 @@ impl Feedback {
                 } else {
                     wgpu::TextureFormat::Rgba8Unorm
                 };
-                if texture.faces.len() == 6 {
+                if let Some(clip) = &texture.video {
+                    return VideoTexture::create(ctx, clip, format);
+                }
+                let view = if texture.faces.len() == 6 {
                     cube_view(ctx, &texture.faces, format)
                 } else {
                     asset_view(ctx, texture.faces.first(), format)
-                }
+                };
+                ChannelTexture { view, video: None }
             })
             .collect();
         let samplers = std::array::from_fn(|index| {
@@ -226,13 +308,41 @@ impl Feedback {
             };
             targets.seconds = frame.seconds;
             targets.frame = Some(targets.frame.map_or(0, |frame| frame.wrapping_add(1)));
+            for video in self
+                .textures
+                .iter_mut()
+                .filter_map(|tex| tex.video.as_mut())
+            {
+                video.update(ctx, targets.seconds);
+            }
         }
         let frame_number = targets.frame.unwrap_or_default();
         frame.seconds = targets.seconds;
         frame.timing = [targets.delta, frame_number as f32, 0.0, 0.0];
         let parity = frame_number as usize % targets.bindings.len();
         let bindings = &targets.bindings[parity];
-        for (pass, binding) in self.passes.iter().zip(bindings) {
+        for (pass, bindings) in self.passes.iter().zip(bindings) {
+            if pass.order == CUBE {
+                if advance {
+                    frame.size = [targets.cube_size as f32; 2];
+                    let views = &targets.buffers[CUBE];
+                    let faces = &views[parity % views.len()].faces;
+                    for (face, ((target, uniform), binding)) in
+                        faces.iter().zip(&pass.uniforms).zip(bindings).enumerate()
+                    {
+                        frame.timing[2] = face as f32;
+                        ctx.write_buffer(uniform, 0, bytemuck::bytes_of(&frame));
+                        let mut draw_pass = begin_pass(
+                            encoder,
+                            target,
+                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        );
+                        draw(&mut draw_pass, &pass.pipeline, binding);
+                    }
+                    frame.timing[2] = 0.0;
+                }
+                continue;
+            }
             let (target, pipeline) = if pass.order == IMAGE {
                 frame.size = size.map(|axis| axis as f32);
                 let alternate = if intermediate {
@@ -244,17 +354,17 @@ impl Feedback {
             } else if advance {
                 frame.size = targets.buffer_size.map(|axis| axis as f32);
                 let views = &targets.buffers[pass.order];
-                (&views[parity % views.len()], &pass.pipeline)
+                (&views[parity % views.len()].sample, &pass.pipeline)
             } else {
                 continue;
             };
-            ctx.write_buffer(&pass.uniform, 0, bytemuck::bytes_of(&frame));
+            ctx.write_buffer(&pass.uniforms[0], 0, bytemuck::bytes_of(&frame));
             let mut draw_pass = begin_pass(
                 encoder,
                 target,
                 wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
             );
-            draw(&mut draw_pass, pipeline, binding);
+            draw(&mut draw_pass, pipeline, &bindings[0]);
         }
     }
 
@@ -263,34 +373,56 @@ impl Feedback {
         for pass in self.passes.iter().filter(|pass| pass.order != IMAGE) {
             counts[pass.order] = 1 + usize::from(pass.feedback);
         }
-        let bytes_per_pixel = counts.iter().sum::<usize>() as u64 * 8;
+        let cube_size = output_size[0].min(output_size[1]).clamp(1, 512);
+        let cube_bytes = u64::from(cube_size).pow(2) * 6 * 8 * counts[CUBE] as u64;
+        let budget = BUFFER_BUDGET_BYTES - cube_bytes;
+        let bytes_per_pixel = counts[..CUBE].iter().sum::<usize>() as u64 * 8;
         let bytes =
             |[width, height]: [u32; 2]| u64::from(width) * u64::from(height) * bytes_per_pixel;
         let mut buffer_size = output_size;
-        if bytes(buffer_size) > BUFFER_BUDGET_BYTES {
-            let scale = (BUFFER_BUDGET_BYTES as f64 / bytes(buffer_size) as f64).sqrt();
+        if bytes(buffer_size) > budget {
+            let scale = (budget as f64 / bytes(buffer_size) as f64).sqrt();
             buffer_size = buffer_size.map(|axis| ((f64::from(axis) * scale) as u32).max(1));
         }
-        let buffers = counts.map(|count| {
-            (0..count)
+        let buffers = std::array::from_fn(|order| {
+            let cube = order == CUBE;
+            let [width, height] = if cube { [cube_size; 2] } else { buffer_size };
+            (0..counts[order])
                 .map(|_| {
-                    ctx.device
-                        .create_texture(&wgpu::TextureDescriptor {
-                            label: Some("Shadertoy buffer"),
-                            size: wgpu::Extent3d {
-                                width: buffer_size[0],
-                                height: buffer_size[1],
-                                depth_or_array_layers: 1,
-                            },
-                            dimension: wgpu::TextureDimension::D2,
-                            format: BUFFER_FORMAT,
-                            usage: wgpu::TextureUsages::TEXTURE_BINDING
-                                | wgpu::TextureUsages::RENDER_ATTACHMENT,
-                            sample_count: 1,
-                            mip_level_count: 1,
-                            view_formats: &[],
-                        })
-                        .create_view(&wgpu::TextureViewDescriptor::default())
+                    let texture = ctx.device.create_texture(&wgpu::TextureDescriptor {
+                        label: Some("Shadertoy buffer"),
+                        size: wgpu::Extent3d {
+                            width,
+                            height,
+                            depth_or_array_layers: if cube { 6 } else { 1 },
+                        },
+                        dimension: wgpu::TextureDimension::D2,
+                        format: BUFFER_FORMAT,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING
+                            | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                        sample_count: 1,
+                        mip_level_count: 1,
+                        view_formats: &[],
+                    });
+                    let sample = texture.create_view(&wgpu::TextureViewDescriptor {
+                        dimension: cube.then_some(wgpu::TextureViewDimension::Cube),
+                        ..Default::default()
+                    });
+                    let faces = if cube {
+                        (0..6)
+                            .map(|face| {
+                                texture.create_view(&wgpu::TextureViewDescriptor {
+                                    dimension: Some(wgpu::TextureViewDimension::D2),
+                                    base_array_layer: face,
+                                    array_layer_count: Some(1),
+                                    ..Default::default()
+                                })
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    BufferTarget { sample, faces }
                 })
                 .collect()
         });
@@ -299,19 +431,25 @@ impl Feedback {
             .map(|parity| {
                 self.passes
                     .iter()
-                    .map(|pass| self.binding(ctx, pass, &buffers, parity))
+                    .map(|pass| {
+                        pass.uniforms
+                            .iter()
+                            .map(|uniform| self.binding(ctx, pass, uniform, &buffers, parity))
+                            .collect()
+                    })
                     .collect()
             })
             .collect();
         Targets {
             output_size,
             buffer_size,
+            cube_size,
             buffers,
             bindings,
             frame: None,
             seconds: 0.0,
             delta: 0.0,
-            bytes: bytes(buffer_size),
+            bytes: bytes(buffer_size) + cube_bytes,
         }
     }
 
@@ -319,14 +457,17 @@ impl Feedback {
         &self,
         ctx: &WgpuContext,
         pass: &Pass,
-        buffers: &[Vec<wgpu::TextureView>; IMAGE],
+        uniform: &wgpu::Buffer,
+        buffers: &[Vec<BufferTarget>; IMAGE],
         parity: usize,
     ) -> wgpu::BindGroup {
-        let mut entries = vec![uniform_entry(&pass.uniform)];
+        let mut entries = vec![uniform_entry(uniform)];
         for (index, channel) in pass.channels.iter().enumerate() {
             let view = match channel.source {
                 ChannelSource::Empty => &self.empty,
-                ChannelSource::Texture(index) | ChannelSource::Cube(index) => &self.textures[index],
+                ChannelSource::Texture(index) | ChannelSource::Cube(index) => {
+                    &self.textures[index].view
+                }
                 ChannelSource::Audio => {
                     &self
                         .audio
@@ -334,10 +475,14 @@ impl Feedback {
                         .expect("Audio channel was allocated")
                         .view
                 }
-                ChannelSource::Buffer(order) => {
+                ChannelSource::Buffer(_) | ChannelSource::CubeBuffer => {
+                    let order = match channel.source {
+                        ChannelSource::Buffer(order) => order,
+                        _ => CUBE,
+                    };
                     let views = &buffers[order];
                     let previous = usize::from(order >= pass.order);
-                    &views[(parity + previous) % views.len()]
+                    &views[(parity + previous) % views.len()].sample
                 }
             };
             let sampler = usize::from(channel.nearest) + 2 * usize::from(channel.repeat);
@@ -357,6 +502,12 @@ impl Feedback {
     pub(super) fn retained_texture_bytes(&self) -> u64 {
         self.targets.as_ref().map_or(0, |targets| targets.bytes)
             + if self.audio.is_some() { 1024 } else { 0 }
+            + self
+                .textures
+                .iter()
+                .filter(|texture| texture.video.is_some())
+                .count() as u64
+                * u64::from(video::WIDTH * video::HEIGHT * 4)
     }
 }
 

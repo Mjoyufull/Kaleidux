@@ -2,7 +2,8 @@
   "maxcount": 120,
   "blending": "additive",
   "emitter": [
-    { "name": "sphererandom", "rate": 46, "distancemin": 0, "distancemax": 36 }
+    { "name": "sphererandom", "rate": 46, "distancemin": 0, "distancemax": 36 },
+    { "name": "boxrandom", "rate": 12, "origin": "0 -56 0", "distancemax": "150 24 0" }
   ],
   "initializer": [
     { "name": "lifetimerandom", "min": 1.1, "max": 2.3 },

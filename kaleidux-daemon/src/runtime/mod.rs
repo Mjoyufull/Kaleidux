@@ -22,5 +22,8 @@ pub mod startup_barrier;
 pub(crate) mod startup_runtime;
 pub(crate) mod timing;
 mod wallpaper_data;
+#[cfg(feature = "desktop-windows")]
+mod window_sources;
+pub(crate) mod window_watch;
 
 pub(crate) mod preview;

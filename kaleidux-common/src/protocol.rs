@@ -25,6 +25,10 @@ pub enum Request {
     MorphWatch { output: Option<String> },
     #[serde(rename = "media_player")]
     MediaPlayer(crate::MediaPlayerRequest),
+    #[serde(rename = "media_player_watch")]
+    MediaPlayerWatch { player: Option<String> },
+    #[serde(rename = "window_watch")]
+    WindowWatch,
     #[serde(rename = "query_outputs")]
     QueryOutputs,
     #[serde(rename = "next")]

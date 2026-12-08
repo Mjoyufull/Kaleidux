@@ -1,5 +1,5 @@
 use chrono::Local;
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 #[cfg(feature = "backend-appsink")]
 use std::time::Instant;
 use tracing::{error, info, warn};
@@ -40,6 +40,16 @@ struct Args {
     /// Select backend: auto (FFmpeg, then mpv, then appsink), mpv, appsink, or ffmpeg.
     #[arg(long)]
     video_backend: Option<String>,
+    /// Select a display backend explicitly when both displays are available.
+    #[arg(long, value_enum, default_value_t = DisplayBackend::Auto)]
+    display_backend: DisplayBackend,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum DisplayBackend {
+    Auto,
+    Wayland,
+    X11,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -116,7 +126,7 @@ async fn async_main() -> anyhow::Result<()> {
     let config = load_config().await?;
     let gstreamer_duration = init_gstreamer()?;
 
-    if selected_display_is_x11()? {
+    if selected_display_is_x11(args.display_backend)? {
         info!("Starting X11 Backend...");
         #[cfg(feature = "display-x11")]
         {
@@ -396,9 +406,16 @@ fn init_gstreamer() -> anyhow::Result<std::time::Duration> {
     }
 }
 
-fn selected_display_is_x11() -> anyhow::Result<bool> {
-    let x11_requested =
-        std::env::var("WAYLAND_DISPLAY").is_err() && std::env::var("DISPLAY").is_ok();
+fn selected_display_is_x11(backend: DisplayBackend) -> anyhow::Result<bool> {
+    let x11_requested = match backend {
+        DisplayBackend::Auto => {
+            std::env::var_os("WAYLAND_DISPLAY").is_none()
+                && std::env::var_os("WAYLAND_SOCKET").is_none()
+                && std::env::var_os("DISPLAY").is_some()
+        }
+        DisplayBackend::Wayland => false,
+        DisplayBackend::X11 => true,
+    };
     if x11_requested {
         anyhow::ensure!(
             cfg!(feature = "display-x11"),

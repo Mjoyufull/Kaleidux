@@ -1,6 +1,12 @@
 //! On-demand MPRIS access from the control socket, outside the display loop.
 
 use kaleidux_common::{MediaPlayerRequest, Response};
+use std::time::Duration;
+use tokio::net::UnixStream;
+
+#[cfg(feature = "desktop-player")]
+#[path = "media_player/watch.rs"]
+mod watch;
 
 #[cfg(not(feature = "desktop-player"))]
 #[derive(Clone)]
@@ -15,6 +21,20 @@ impl Client {
     pub(crate) async fn handle(&self, _: MediaPlayerRequest) -> Response {
         Response::Error("This build has no desktop player support".into())
     }
+
+    pub(crate) async fn watch(
+        &self,
+        mut stream: UnixStream,
+        _: Option<String>,
+        timeout: Duration,
+    ) -> std::io::Result<()> {
+        super::ipc::write_line(
+            &mut stream,
+            &Response::Error("This build has no desktop player support".into()),
+            timeout,
+        )
+        .await
+    }
 }
 
 #[cfg(feature = "desktop-player")]
@@ -22,7 +42,9 @@ pub(crate) use mpris::Client;
 
 #[cfg(feature = "desktop-player")]
 mod mpris {
-    use super::{MediaPlayerRequest, Response};
+    use super::watch::Feed;
+    use super::{Duration, MediaPlayerRequest, Response, UnixStream};
+    use crate::runtime::ipc::write_line;
     use anyhow::{Context, Result};
     use gio::prelude::CancellableExt;
     use gio::{Cancellable, DBusCallFlags, DBusConnection};
@@ -30,8 +52,8 @@ mod mpris {
     use glib::{Variant, VariantTy};
     use kaleidux_common::{MediaPlayerAction, MediaPlayerStatus, PlaybackState, RepeatMode};
     use std::collections::HashMap;
-    use std::sync::{Arc, Mutex};
-    use std::time::Duration;
+    use std::sync::{Arc, Mutex, Weak};
+    use tokio::io::AsyncReadExt;
     use tokio::sync::Semaphore;
 
     const NAME_PREFIX: &str = "org.mpris.MediaPlayer2.";
@@ -46,6 +68,7 @@ mod mpris {
     pub(crate) struct Client {
         requests: Arc<Semaphore>,
         connection: Arc<Mutex<Option<DBusConnection>>>,
+        feed: Arc<tokio::sync::Mutex<Weak<Feed>>>,
     }
 
     impl Client {
@@ -53,11 +76,25 @@ mod mpris {
             Self {
                 requests: Arc::new(Semaphore::new(4)),
                 connection: Arc::new(Mutex::new(None)),
+                feed: Arc::new(tokio::sync::Mutex::new(Weak::new())),
             }
         }
 
         pub(crate) async fn handle(&self, request: MediaPlayerRequest) -> Response {
-            let Ok(permit) = self.requests.clone().try_acquire_owned() else {
+            self.request(request, false).await
+        }
+
+        async fn request(&self, request: MediaPlayerRequest, wait: bool) -> Response {
+            let requests = self.requests.clone();
+            let permit = if wait {
+                tokio::time::timeout(REQUEST_TIMEOUT, requests.acquire_owned())
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+            } else {
+                requests.try_acquire_owned().ok()
+            };
+            let Some(permit) = permit else {
                 return Response::Error("Desktop player requests are busy".into());
             };
             let cancel = Cancellable::new();
@@ -79,6 +116,79 @@ mod mpris {
                 }
             }
         }
+
+        async fn get_feed(&self) -> Result<Arc<Feed>> {
+            let mut feed = self.feed.lock().await;
+            if let Some(existing) = feed.upgrade().filter(|feed| !feed.is_closed()) {
+                return Ok(existing);
+            }
+            let cancel = Cancellable::new();
+            let worker_cancel = cancel.clone();
+            let worker = tokio::task::spawn_blocking(move || Feed::open(&worker_cancel));
+            let active = match tokio::time::timeout(REQUEST_TIMEOUT, worker).await {
+                Ok(result) => Arc::new(result??),
+                Err(error) => {
+                    cancel.cancel();
+                    return Err(error).context("Desktop player subscription timed out");
+                }
+            };
+            *feed = Arc::downgrade(&active);
+            Ok(active)
+        }
+
+        pub(crate) async fn watch(
+            &self,
+            mut stream: UnixStream,
+            player: Option<String>,
+            timeout: Duration,
+        ) -> std::io::Result<()> {
+            let feed = match self.get_feed().await {
+                Ok(feed) => feed,
+                Err(error) => {
+                    return write_line(
+                        &mut stream,
+                        &Response::Error(format!("{error:#}")),
+                        timeout,
+                    )
+                    .await;
+                }
+            };
+            let mut events = feed.subscribe();
+            let mut disconnected = [0];
+            write_line(&mut stream, &Response::Ok, timeout).await?;
+            loop {
+                let response = self
+                    .request(
+                        MediaPlayerRequest {
+                            player: player.clone(),
+                            action: MediaPlayerAction::Status,
+                        },
+                        true,
+                    )
+                    .await;
+                write_line(&mut stream, &response, timeout).await?;
+                loop {
+                    tokio::select! {
+                        _ = stream.read(&mut disconnected) => return Ok(()),
+                        update = events.changed() => {
+                            if update.is_err() || feed.is_closed() {
+                                return Ok(());
+                            }
+                            break;
+                        },
+                        _ = tokio::time::sleep(Duration::from_secs(30)) => {}
+                    }
+                    if feed.is_closed() {
+                        return Ok(());
+                    }
+                }
+                tokio::select! {
+                    _ = stream.read(&mut disconnected) => return Ok(()),
+                    _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                }
+                events.borrow_and_update();
+            }
+        }
     }
 
     fn session_bus(
@@ -93,14 +203,7 @@ mod mpris {
         {
             return Ok(connection.clone());
         }
-        let address = gio::dbus_address_get_for_bus_sync(gio::BusType::Session, Some(cancel))?;
-        let connection = DBusConnection::for_address_sync(
-            &address,
-            gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
-                | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
-            None,
-            Some(cancel),
-        )?;
+        let connection = super::open_session_bus(cancel)?;
         let mut cached = cached
             .lock()
             .map_err(|_| anyhow::anyhow!("Desktop player connection state is poisoned"))?;
@@ -363,4 +466,16 @@ mod mpris {
     fn bounded_text(text: &str) -> String {
         text.chars().take(1024).collect()
     }
+}
+
+#[cfg(feature = "desktop-player")]
+fn open_session_bus(cancel: &gio::Cancellable) -> Result<gio::DBusConnection, glib::Error> {
+    let address = gio::dbus_address_get_for_bus_sync(gio::BusType::Session, Some(cancel))?;
+    gio::DBusConnection::for_address_sync(
+        &address,
+        gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+            | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
+        None,
+        Some(cancel),
+    )
 }

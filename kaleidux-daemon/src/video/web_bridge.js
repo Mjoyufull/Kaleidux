@@ -2,6 +2,19 @@
     "use strict";
     const audioListeners = new Set();
     const spectrum = new Array(128).fill(0);
+    const mediaListeners = new Map();
+    const mediaValues = new Map();
+    const playback = {PLAYBACK_STOPPED: 0, PLAYBACK_PLAYING: 1, PLAYBACK_PAUSED: 2};
+    window.wallpaperMediaIntegration = playback;
+    for (const kind of ["Status", "Properties", "Playback", "Timeline"]) {
+        const listeners = new Set();
+        mediaListeners.set(kind, listeners);
+        window[`wallpaperRegisterMedia${kind}Listener`] = (listener) => {
+            if (typeof listener !== "function") return;
+            listeners.add(listener);
+            if (mediaValues.has(kind)) listener(mediaValues.get(kind));
+        };
+    }
     let primaryTarget = null;
     let previousTarget = null;
     let previousPointer = [0, 0, 0, 0];
@@ -83,6 +96,26 @@
     }, true);
 
     window.__kaleiduxWallpaper = {
+        directory({name, added, removed}) {
+            const listener = window.wallpaperPropertyListener;
+            if (removed.length) listener?.userDirectoryFilesRemoved?.(name, removed);
+            if (added.length) listener?.userDirectoryFilesAddedOrChanged?.(name, added);
+        },
+        media({enabled, track}) {
+            for (const [kind, value] of Object.entries({
+                Status: {enabled},
+                Properties: {title: track?.title ?? "", artist: track?.artists?.join(", ") ?? "",
+                    albumTitle: track?.album ?? "", contentType: track ? "music" : ""},
+                Playback: {state: playback[`PLAYBACK_${track?.state?.toUpperCase()}`] ?? playback.PLAYBACK_STOPPED},
+                Timeline: {position: (track?.position_us ?? 0) / 1e6,
+                    duration: (track?.duration_us ?? 0) / 1e6},
+            })) {
+                mediaValues.set(kind, value);
+                for (const listener of mediaListeners.get(kind)) {
+                    try { listener(value); } catch (error) { console.error(error); }
+                }
+            }
+        },
         start({fps, volume, paused, properties}) {
             updateVolume(volume);
             window.wallpaperPropertyListener?.applyGeneralProperties?.({fps: {value: fps}, volume: {value: volume}});

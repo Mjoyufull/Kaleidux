@@ -198,14 +198,20 @@ kldctl morph 'badge.frag|channel2=/home/me/art.png|rect=0.04,0.08,0.12,0.12'
 ```
 
 Save a Shadertoy JSON export with inline pass code as `name.shadertoy.json`.
-Kaleidux runs Common, Buffer A through D, and Image in that order.
+Kaleidux runs Common, Buffer A through D, Cubemap, and Image in that order.
 A buffer channel reads the current frame after its producer has run.
 Self-reads and reads from later buffers use the previous frame.
 Copy image assets next to the export and use relative `filepath` entries
 or mirror the export's `media/` paths. Channels support 2D images, buffers,
-local cubemaps, and live audio. A cubemap uses six equal square faces
+local video, cubemaps, and live audio. A static cubemap uses six equal square faces
 with the name of the first face followed by `_1` through `_5` for the
 remaining faces. Their order is +X, -X, +Y, -Y, +Z, -Z.
+A Cubemap pass calls `mainCubemap` for each of the six faces at up to
+512×512. Use the pass's output ID to sample it from another pass.
+For video, set `"ctype": "video"` and give a relative `filepath` to a local
+MP4, MOV, WebM or Matroska clip. Kaleidux uses `ffmpeg` to prepare it at
+480×270 and 15 fps. The clip loops on the shader clock. Clips can be up
+to 12 seconds and share the 96 MiB asset budget with the other channels.
 Use `audio`, `music`, `musicstream`, or `mic` inputs for the daemon's
 configured desktop source. The texture is 512×2 with spectrum at y=0.25
 and mono waveform at y=0.75. Sampling supports nearest or linear and
@@ -294,6 +300,14 @@ initial values. Use `web-interactive = true` to receive desktop pointer
 movement, clicks and scroll on a web wallpaper. The audio bridge supplies
 128 values by repeating the 64 bands for each channel.
 
+Workshop directory properties can point at folders inside the web project.
+The page receives full paths through `userDirectoryFilesAddedOrChanged`
+and `userDirectoryFilesRemoved` on load and after local edits. Start Kaleidux
+with `KLD_WEB_DESKTOP_MEDIA=1` and set `"kaleidux-media": true` under
+`general` in the project's `project.json` to send desktop media status,
+metadata, playback and timeline events to that page. Timeline values are
+sampled on MPRIS changes. [Wallpaper Engine web API](https://docs.wallpaperengine.io/en/web/audio/media.html)
+
 ```sh
 ./target/release/kldctl workshop examples/scenes/web-clock
 ./target/release/kldctl web '{"accent":"#2e857d","seconds":true}' --volume 0
@@ -316,6 +330,7 @@ Click a visible lyric in the glass player to seek. Use
 
 ```sh
 ./target/release/kldctl player
+./target/release/kldctl player-watch
 ./target/release/kldctl player play-pause
 ./target/release/kldctl player seek -10
 python3 examples/player-morph.py --fetch-lyrics --lyrics-mode scroll
@@ -338,6 +353,30 @@ prefers playing players, then paused players. Use `--player` to choose
 one. The example preserves local artwork and timed lyrics through metadata
 gaps on the same track. Desktop mpv appears when it exports
 an MPRIS service through a plugin. [mpv-mpris](https://github.com/hoyon/mpv-mpris)
+
+`player-watch` writes the initial player and emits an updated snapshot after
+a bus owner change, player property change or seek. Add `--player NAME` to
+watch a specific desktop player. Each line contains `{"MediaPlayer": ...}`
+with `null` when no player matches. Position is sampled with the snapshot.
+The player morph uses these updates and advances its clock at the reported
+playback rate. It also samples position every few seconds to correct players
+that omit notifications.
+
+```sh
+./target/release/kldctl window-watch
+```
+
+On Hyprland or Sway, this streams the initial window list and changes to
+it. Windows report their ID, title, app ID, output, geometry in desktop
+coordinates, and focus, fullscreen and maximized state where available.
+The daemon reads the compositor socket from its session environment.
+These updates are available to scripts through the `window_watch` IPC
+request. The daemon shares the source while clients are connected and
+closes it after the last client leaves.
+
+Run `python3 examples/fullscreen-pause.py` to pause wallpaper playback while
+the focused window is fullscreen. `--output` selects which screen to watch.
+The helper uses a named inhibitor and clears it when it exits.
 
 The glass layout shows a seek bar when duration is available. It also shows
 shuffle and repeat when the player exports those controls. Use

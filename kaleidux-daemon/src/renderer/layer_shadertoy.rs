@@ -1,5 +1,7 @@
 //! Loads Shadertoy exports with local texture channels and Buffer A–D.
 
+#[path = "layer_shadertoy_video.rs"]
+pub(super) mod video;
 use super::layer_source::{MAX_LAYER_TEXTURE_BYTES, PreparedLayer, read_bounded};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
@@ -7,7 +9,8 @@ use std::path::{Path, PathBuf};
 
 const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 const MAX_PASS_BYTES: usize = 128 * 1024;
-pub(super) const IMAGE: usize = 4;
+pub(super) const CUBE: usize = 4;
+pub(super) const IMAGE: usize = 5;
 
 pub(crate) struct PreparedToy {
     pub(super) passes: Vec<PreparedPass>,
@@ -34,6 +37,7 @@ pub(super) enum ChannelSource {
     Empty,
     Texture(usize),
     Cube(usize),
+    CubeBuffer,
     Audio,
     Buffer(usize),
 }
@@ -41,6 +45,7 @@ pub(super) enum ChannelSource {
 pub(super) struct PreparedTexture {
     pub(super) faces: Vec<image::RgbaImage>,
     pub(super) srgb: bool,
+    pub(super) video: Option<video::Clip>,
 }
 
 #[derive(Deserialize)]
@@ -144,9 +149,9 @@ fn parse(source: &str, root: &Path) -> Result<PreparedToy> {
     let export = match serde_json::from_str(source).context("Invalid Shadertoy export")? {
         Manifest::Wrapped { shader } | Manifest::Plain(shader) => shader,
     };
-    ensure!(export.renderpass.len() <= 6, "Too many Shadertoy passes");
+    ensure!(export.renderpass.len() <= 7, "Too many Shadertoy passes");
     let mut common = None;
-    let mut passes = [None, None, None, None, None];
+    let mut passes: [Option<Pass>; IMAGE + 1] = std::array::from_fn(|_| None);
     let mut ids = std::collections::HashMap::new();
     for pass in export.renderpass {
         let order = match (pass.kind.as_str(), pass.name.as_str()) {
@@ -155,6 +160,7 @@ fn parse(source: &str, root: &Path) -> Result<PreparedToy> {
                 continue;
             }
             ("image", _) => IMAGE,
+            ("cubemap", _) => CUBE,
             ("buffer", "Buffer A") => 0,
             ("buffer", "Buffer B") => 1,
             ("buffer", "Buffer C") => 2,
@@ -217,19 +223,44 @@ fn parse(source: &str, root: &Path) -> Result<PreparedToy> {
                     if buffer >= order {
                         feedback[buffer] = true;
                     }
-                    ChannelSource::Buffer(buffer)
+                    if buffer == CUBE {
+                        ChannelSource::CubeBuffer
+                    } else {
+                        ChannelSource::Buffer(buffer)
+                    }
+                }
+                "cubemap"
+                    if input
+                        .id
+                        .as_ref()
+                        .is_some_and(|id| ids.get(&id.key()) == Some(&CUBE)) =>
+                {
+                    feedback[CUBE] |= CUBE >= order;
+                    ChannelSource::CubeBuffer
                 }
                 "audio" | "music" | "musicstream" | "mic" => ChannelSource::Audio,
-                "texture" | "cubemap" => {
+                "texture" | "cubemap" | "video" => {
                     let path = texture_path(root, &input)?;
                     let cube = input.ctype == "cubemap";
-                    let key = (path, vflip, srgb, cube);
+                    let moving = input.ctype == "video";
+                    let key = (path, vflip, srgb, cube, moving);
                     let texture =
                         if let Some(index) = texture_keys.iter().position(|item| *item == key) {
                             index
                         } else {
                             let mut faces = Vec::new();
-                            for face in 0..if cube { 6 } else { 1 } {
+                            let video = if moving {
+                                let clip = video::load(
+                                    &key.0,
+                                    vflip,
+                                    MAX_LAYER_TEXTURE_BYTES - texture_bytes,
+                                )?;
+                                texture_bytes += clip.bytes();
+                                Some(clip)
+                            } else {
+                                None
+                            };
+                            for face in 0..if cube { 6 } else { usize::from(!moving) } {
                                 let path = if face == 0 {
                                     key.0.clone()
                                 } else {
@@ -257,7 +288,7 @@ fn parse(source: &str, root: &Path) -> Result<PreparedToy> {
                                 faces.push(bitmap);
                             }
                             let index = textures.len();
-                            textures.push(PreparedTexture { faces, srgb });
+                            textures.push(PreparedTexture { faces, srgb, video });
                             texture_keys.push(key);
                             index
                         };
@@ -283,7 +314,13 @@ fn parse(source: &str, root: &Path) -> Result<PreparedToy> {
         let source = super::layer_glsl::translate_shadertoy(
             &format!("{code}\n{}", pass.code),
             order != IMAGE,
-            channels.map(|channel| matches!(channel.source, ChannelSource::Cube(_))),
+            order == CUBE,
+            channels.map(|channel| {
+                matches!(
+                    channel.source,
+                    ChannelSource::Cube(_) | ChannelSource::CubeBuffer
+                )
+            }),
         )
         .with_context(|| format!("Compile Shadertoy pass {:?}", pass.name))?;
         let track_audio = super::layer_source::uses_audio(code)

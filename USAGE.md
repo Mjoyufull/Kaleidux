@@ -179,11 +179,11 @@ X11 Cargo builds include the shared Wayland/EGL display stack and require Waylan
 
 ### Display Backend Selection
 
-Kaleidux inspects environment variables on startup to choose the window system backend:
-1. If `WAYLAND_DISPLAY` is unset and `DISPLAY` is set: selects X11 (requires compile-time `display-x11` feature).
-2. Otherwise: selects Wayland via `wlr-layer-shell` (requires compile-time `display-wayland` feature).
-
-If the selected display protocol was not compiled into the binary, the daemon aborts with an error indicating the missing feature.
+Kaleidux uses Wayland when `WAYLAND_DISPLAY` or `WAYLAND_SOCKET` is set.
+Otherwise it uses X11 when `DISPLAY` is set. Select a backend explicitly
+with `./target/release/kaleidux-daemon --display-backend x11` or
+`--display-backend wayland`. Wayland requires `wlr-layer-shell` and a build
+with `display-wayland`. X11 requires `display-x11`.
 
 ### Socket Resolution
 
@@ -324,7 +324,7 @@ properties with `./target/release/kldctl web '{"accent":"#365785"}'` while
 playing `examples/scenes/web-clock`.
 
 Workshop projects can point to a video, local HTML or a 2D scene with
-images, labels, and sphere emitters. Image materials can set sprite size
+images, labels, and sphere or box emitters. Image materials can set sprite size
 and blend additively. PKG textures support ordinary images
 and TEXV0005 RGBA or DXT1/3/5, with LZ4 payloads when `liblz4.so.1` is
 present. Set declared scene properties with
@@ -1070,7 +1070,14 @@ Use `./target/release/kldctl power` to read the current system state.
 ```toml
 [global.battery]
 pause-below = 20
+video-fps = "low"
 ```
+
+`video-fps` is optional and caps frame publication while on battery.
+`low`, `medium`, and `high` cap at 12, 24, and 48 fps respectively.
+The daemon preserves the tighter of the battery cap and the output's
+video cap and restores normal pacing on AC without restarting playback.
+This applies to native FFmpeg, GStreamer appsink, and composed libmpv.
 
 The optional [pause-on-battery.sh](./examples/automation/pause-on-battery.sh) reads
 Linux power-supply status every 30 seconds and holds its own reason while the
