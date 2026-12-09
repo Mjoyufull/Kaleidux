@@ -1,0 +1,20 @@
+{
+  "general": {
+    "orthogonalprojection": { "width": 1280, "height": 720 }
+  },
+  "objects": [
+    {
+      "particle": "sparks.json",
+      "origin": "640 240 0",
+      "color": "1 0.39 0.18"
+    },
+    {
+      "text": { "value": "Sparks", "user": "caption" },
+      "visible": { "value": true, "user": "showcaption" },
+      "origin": "640 430 0",
+      "size": "520 45",
+      "font": "Sans Bold 28",
+      "color": "0.88 0.94 1"
+    }
+  ]
+}
