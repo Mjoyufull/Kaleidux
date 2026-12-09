@@ -80,6 +80,23 @@ fn deliver_frame(
         let decoded_format: ffi::AVPixelFormat = decoded.format().into();
         decoded_format == choice.pixel_format
     });
+    let decoded = if hardware_frame {
+        decoded
+    } else {
+        let color = super::native_color_metadata(&decoded);
+        let geometry = super::native_geometry(&decoded);
+        match crate::video::frame::ffmpeg_frame::retain_software_frame(
+            decoded,
+            config.session_id,
+            pts_ns,
+            duration_ns,
+            color,
+            geometry,
+        ) {
+            Ok(frame) => return Ok((frame, None)),
+            Err(decoded) => decoded,
+        }
+    };
     let surface_api = decoder.hardware.map(|choice| choice.api).filter(|api| {
         hardware_frame
             && super::native_storage_format(&decoded) == ffmpeg::format::Pixel::NV12

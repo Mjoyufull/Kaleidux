@@ -198,10 +198,22 @@ impl VideoColorMetadata {
     }
 }
 
+#[cfg(feature = "backend-ffmpeg")]
+#[path = "frame_ffmpeg.rs"]
+pub(super) mod ffmpeg_frame;
+
+pub(crate) struct CpuPlane<'a> {
+    pub pixels: &'a [u8],
+    pub offset: usize,
+    pub stride: u32,
+}
+
 #[derive(Clone)]
 pub enum VideoFrameStorage {
     Gstreamer(gst::Buffer),
-    Cpu(Arc<[u8]>),
+    Cpu(Arc<Vec<u8>>),
+    #[cfg(feature = "backend-ffmpeg")]
+    FfmpegCpu(Arc<ffmpeg_frame::FfmpegCpuFrame>),
     Native(Arc<dyn Any + Send + Sync>),
     External,
 }
@@ -211,6 +223,8 @@ impl VideoFrameStorage {
         match self {
             Self::Gstreamer(buffer) => buffer.size(),
             Self::Cpu(bytes) => bytes.len(),
+            #[cfg(feature = "backend-ffmpeg")]
+            Self::FfmpegCpu(frame) => frame.byte_len(),
             Self::Native(owner) => owner
                 .downcast_ref::<NativeCudaFrame>()
                 .map_or(0, |frame| frame.byte_len),
@@ -222,6 +236,8 @@ impl VideoFrameStorage {
         match self {
             Self::Gstreamer(buffer) => buffer.n_memory(),
             Self::Cpu(_) => 1,
+            #[cfg(feature = "backend-ffmpeg")]
+            Self::FfmpegCpu(_) => 1,
             Self::Native(_) => 1,
             Self::External => 0,
         }
@@ -231,6 +247,8 @@ impl VideoFrameStorage {
         match self {
             Self::Gstreamer(buffer) => Some(buffer),
             Self::Cpu(_) | Self::External => None,
+            #[cfg(feature = "backend-ffmpeg")]
+            Self::FfmpegCpu(_) => None,
             Self::Native(_) => None,
         }
     }
@@ -244,9 +262,32 @@ impl VideoFrameStorage {
                 Ok(consume(map.as_slice()))
             }
             Self::Cpu(bytes) => Ok(consume(bytes)),
+            #[cfg(feature = "backend-ffmpeg")]
+            Self::FfmpegCpu(_) => anyhow::bail!("FFmpeg software storage has separate planes"),
             Self::Native(_) => anyhow::bail!("native GPU frame has no CPU-readable storage"),
             Self::External => anyhow::bail!("external GPU frame has no CPU-readable storage"),
         }
+    }
+
+    pub(crate) fn with_readable_planes<T, const N: usize>(
+        &self,
+        packed_layout: [(usize, u32); N],
+        consume: impl FnOnce([CpuPlane<'_>; N]) -> T,
+    ) -> anyhow::Result<T> {
+        #[cfg(feature = "backend-ffmpeg")]
+        if let Self::FfmpegCpu(frame) = self {
+            let planes = frame
+                .planes()
+                .ok_or_else(|| anyhow::anyhow!("FFmpeg frame has fewer planes than requested"))?;
+            return Ok(consume(planes));
+        }
+        self.with_readable_bytes(|pixels| {
+            consume(packed_layout.map(|(offset, stride)| CpuPlane {
+                pixels,
+                offset,
+                stride,
+            }))
+        })
     }
 
     fn trace_hash(&self, hasher: &mut impl Hasher) {
@@ -262,6 +303,11 @@ impl VideoFrameStorage {
             Self::Cpu(bytes) => {
                 "cpu".hash(hasher);
                 bytes.len().hash(hasher);
+            }
+            #[cfg(feature = "backend-ffmpeg")]
+            Self::FfmpegCpu(frame) => {
+                "ffmpeg-cpu".hash(hasher);
+                Arc::as_ptr(frame).hash(hasher);
             }
             Self::Native(owner) => {
                 "native".hash(hasher);
@@ -290,7 +336,7 @@ impl From<gst::Buffer> for VideoFrameStorage {
 
 impl From<Vec<u8>> for VideoFrameStorage {
     fn from(bytes: Vec<u8>) -> Self {
-        Self::Cpu(bytes.into())
+        Self::Cpu(Arc::new(bytes))
     }
 }
 

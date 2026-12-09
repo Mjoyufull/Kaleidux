@@ -228,7 +228,6 @@ impl WaylandBackend {
         if !self.ensure_native_surface(qh, output) {
             return false;
         }
-        self.retire_stale_native_buffers(output, frame.session_id);
         let Some(surface) = self.native_dmabuf.surfaces.get_mut(output) else {
             return false;
         };
@@ -245,6 +244,11 @@ impl WaylandBackend {
             surface.import_support.refused.insert(modifier);
             return false;
         };
+        if self.color_manager.is_some() && !self.color_surfaces.contains_key(output) {
+            let native_surface = surface.surface.clone();
+            self.configure_color_surface(output, &native_surface, qh);
+        }
+        self.retire_stale_native_buffers(output, frame.session_id);
         self.reap_native_release_fences();
         self.reap_stale_pending_buffers(output);
 
@@ -364,7 +368,11 @@ impl WaylandBackend {
         true
     }
 
-    pub(crate) fn retire_native_dmabuf_output(&mut self, output: &str) {
+    pub(crate) fn retire_native_dmabuf_output(&mut self, output: &str) -> bool {
+        let Some(mut surface) = self.native_dmabuf.surfaces.remove(output) else {
+            return false;
+        };
+        self.retire_color_surface(output);
         let pending_ids: Vec<_> = self
             .native_dmabuf
             .pending
@@ -377,9 +385,6 @@ impl WaylandBackend {
             }
         }
         self.native_dmabuf.logged_present_block.remove(output);
-        let Some(mut surface) = self.native_dmabuf.surfaces.remove(output) else {
-            return;
-        };
         if let Some(feedback) = surface.feedback.take() {
             feedback.destroy();
         }
@@ -408,6 +413,7 @@ impl WaylandBackend {
         }
         surface.subsurface.destroy();
         surface.surface.destroy();
+        true
     }
 
     fn retire_stale_native_buffers(&mut self, output: &str, active_session_id: u64) {
@@ -450,8 +456,12 @@ impl WaylandBackend {
         qh: &QueueHandle<Self>,
         conn: &Connection,
         output: &str,
+        logical_size: (u32, u32),
     ) -> Option<(*mut std::ffi::c_void, ObjectId)> {
-        if !native_surface_enabled() || !self.ensure_native_surface(qh, output) {
+        if self.native_dmabuf.disabled
+            || !native_surface_enabled()
+            || !self.ensure_native_surface(qh, output)
+        {
             return None;
         }
         // Binding EGL to this surface is irreversible: `egl_bound` then blocks
@@ -463,6 +473,27 @@ impl WaylandBackend {
         // hold GL back and let WGPU composition cover those first few frames.
         let surface = self.native_dmabuf.surfaces.get(output)?;
         surface.import_support.advertised.as_ref()?;
+        if surface.drm_syncobj_surface.is_some() {
+            // Wayland requires timeline points on all attachments to this
+            // surface. EGL owns its attachments and cannot supply our points.
+            self.retire_native_dmabuf_output(output);
+            return None;
+        }
+        // EGL writes sRGB pixels. Clear a YUV description if this surface
+        // previously accepted decoder buffers.
+        if !surface.egl_bound {
+            self.retire_color_surface(output);
+        }
+        let surface = self.native_dmabuf.surfaces.get_mut(output)?;
+        let geometry = ((0, 0), logical_size);
+        if surface.viewport_geometry != Some(geometry) {
+            surface.viewport.set_source(-1.0, -1.0, -1.0, -1.0);
+            surface.viewport.set_destination(
+                i32::try_from(logical_size.0).ok()?,
+                i32::try_from(logical_size.1).ok()?,
+            );
+            surface.viewport_geometry = Some(geometry);
+        }
         Some((
             conn.backend().display_ptr() as *mut std::ffi::c_void,
             surface.surface.id(),
@@ -512,7 +543,6 @@ impl WaylandBackend {
         } else {
             None
         };
-        self.configure_color_surface(output, &surface, qh);
         let feedback = self.dmabuf_state.get_surface_feedback(&surface, qh).ok();
         let formats = (self.dmabuf_state.version() == Some(3)).then(|| {
             self.dmabuf_state
@@ -1133,14 +1163,17 @@ fn cover_crop(source: (u32, u32), output: (u32, u32)) -> (f64, f64, f64, f64) {
 }
 
 fn native_surface_enabled() -> bool {
-    std::env::var("KLD_NATIVE_WAYLAND_SURFACE")
-        .map(|value| {
-            !matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "0" | "false" | "no" | "off"
-            )
-        })
-        .unwrap_or(true)
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("KLD_NATIVE_WAYLAND_SURFACE")
+            .map(|value| {
+                !matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "0" | "false" | "no" | "off"
+                )
+            })
+            .unwrap_or(true)
+    })
 }
 
 #[cfg(test)]
@@ -1265,7 +1298,10 @@ pub(crate) fn present_native_frame(
 ) -> bool {
     use crate::observability::video_backend::VideoBackendMetricKind;
 
-    if !renderer.can_present_native_wayland_surface() || renderer.frame_crosses_video_loop(frame) {
+    if !renderer.can_present_native_wayland_surface()
+        || frame.session_id != renderer.active_video_session_id
+        || renderer.frame_crosses_video_loop(frame)
+    {
         return false;
     }
     // This ladder owns decoder-native DMA-BUF surfaces only. CPU frames and
@@ -1273,11 +1309,26 @@ pub(crate) fn present_native_frame(
     // native surface for them creates an EGL stack that can never present the
     // frame and incorrectly records an import failure.
     let VideoFrameFormat::NativeDmaBufNv12 { frame: descriptor } = &frame.format else {
+        if renderer.release_native_rgb_surface() {
+            backend.retire_native_dmabuf_output(output);
+        }
         return false;
     };
 
+    if let Some(modifier) = common_modifier(descriptor)
+        && let Some(surface) = backend.native_dmabuf.surfaces.get(output)
+        && surface.egl_bound
+        && surface.import_support.accepts(modifier)
+    {
+        renderer.release_native_rgb_surface();
+        backend.retire_native_dmabuf_output(output);
+    }
+
     // 1. The decoder surface itself, when the compositor accepts its modifier.
     if backend.try_present_native_dmabuf(qh, output, frame, output_size) {
+        if backend.native_dmabuf_surface_active(output) {
+            renderer.trim_native_staging_after_direct_present();
+        }
         renderer.observe_video_loop(frame);
         renderer.record_native_present_path(VideoBackendMetricKind::NativeDirectSurfacePresent);
         renderer.retain_native_wayland_snapshot(frame);
@@ -1313,17 +1364,18 @@ pub(crate) fn present_native_frame(
         }
     }
 
-    // 3. Optional EGLImage -> GL round-trip. Some compositors acknowledge the
-    //    swaps without repainting an otherwise idle background subsurface, so
-    //    this diagnostic path is opt-in and composition is the safe fallback.
+    // 3. Optional EGL DMA-BUF sampling into the RGB presentation buffer.
+    //    This needs a second graphics context alongside WGPU.
     if !can_bridge
-        && crate::renderer::Renderer::native_gl_surface_requested()
+        && renderer.can_present_native_gl_frame(frame)
         && common_modifier(descriptor)
             .is_none_or(|modifier| !backend.native_dmabuf_accepts_modifier(output, modifier))
-        && let Some((display_ptr, surface_id)) = backend.native_gl_surface_target(qh, conn, output)
-        && renderer.try_present_native_gl_surface(frame, display_ptr, surface_id, output_size)
+        && let Some((display_ptr, surface_id)) =
+            backend.native_gl_surface_target(qh, conn, output, output_size)
+        && renderer.try_present_native_gl_surface(frame, display_ptr, surface_id)
     {
         backend.mark_native_gl_surface_presented(output);
+        renderer.trim_native_staging_after_direct_present();
         renderer.observe_video_loop(frame);
         renderer.retain_native_wayland_snapshot(frame);
         renderer.record_native_wayland_surface_presented();

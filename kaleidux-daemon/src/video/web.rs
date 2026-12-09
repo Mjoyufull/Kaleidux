@@ -34,7 +34,6 @@ mod helper {
     use std::io::{ErrorKind, Read, Write};
     use std::os::fd::AsRawFd;
     use std::process::{Child, ChildStdout, Command, Stdio};
-    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     struct Browser(Child);
@@ -113,7 +112,7 @@ mod helper {
                         return Ok(());
                     }
                     let frame = VideoFrame {
-                        storage: VideoFrameStorage::Cpu(Arc::from(pixels)),
+                        storage: VideoFrameStorage::from(pixels),
                         width,
                         height,
                         stride: width * 4,

@@ -1,12 +1,12 @@
-//! Uploads borrowed CPU planes into renderer-owned textures with reusable stride scratch.
+//! Uploads CPU planes directly from their source stride into renderer-owned textures.
 
 use super::video_layout::chroma_plane_extent;
+use std::borrow::Cow;
 use tracing::error;
 
 impl super::Renderer {
     pub(super) fn upload_plane_texture(
         ctx: &super::WgpuContext,
-        stride_temp_buffer: &mut Vec<u8>,
         renderer_name: &str,
         texture: &wgpu::Texture,
         src: &[u8],
@@ -21,70 +21,37 @@ impl super::Renderer {
             return true;
         }
 
-        let bytes_per_row = copy_width.saturating_mul(bytes_per_pixel);
-        let aligned_bytes_per_row = (bytes_per_row + 255) & !255;
-
-        if src_stride.is_multiple_of(256) && src_stride >= bytes_per_row {
-            let end = src_offset.saturating_add((src_stride * copy_height) as usize);
-            if end > src.len() {
-                error!(
-                    "[RENDERER] {} {} plane truncated upload (expected {} bytes, have {})",
-                    renderer_name,
-                    plane_name,
-                    end,
-                    src.len()
-                );
-                return false;
+        let Some(row_bytes) = copy_width.checked_mul(bytes_per_pixel) else {
+            return false;
+        };
+        let span = u64::from(src_stride) * u64::from(copy_height - 1) + u64::from(row_bytes);
+        let range = usize::try_from(span)
+            .ok()
+            .and_then(|span| src_offset.checked_add(span))
+            .and_then(|end| src.get(src_offset..end));
+        let Some(data) = range.filter(|_| src_stride >= row_bytes) else {
+            error!("[RENDERER] {renderer_name} {plane_name} plane has invalid stride or length");
+            return false;
+        };
+        let pitched = u64::from(src_stride) * u64::from(copy_height);
+        let padded_data = usize::try_from(pitched)
+            .ok()
+            .and_then(|len| src_offset.checked_add(len))
+            .and_then(|end| src.get(src_offset..end));
+        let (data, bytes_per_row) = if let Some(padded_data) = padded_data {
+            (Cow::Borrowed(padded_data), src_stride)
+        } else {
+            // The WGPU 23 repack reads padding on the last row too. Sources
+            // that omit that padding need a tight buffer to keep it in bounds.
+            let mut packed = Vec::with_capacity(row_bytes as usize * copy_height as usize);
+            for row in data.chunks(src_stride as usize) {
+                packed.extend_from_slice(&row[..row_bytes as usize]);
             }
+            (Cow::Owned(packed), row_bytes)
+        };
 
-            ctx.write_texture(
-                wgpu::ImageCopyTexture {
-                    texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &src[src_offset..end],
-                wgpu::ImageDataLayout {
-                    offset: 0,
-                    bytes_per_row: Some(src_stride),
-                    rows_per_image: Some(copy_height),
-                },
-                wgpu::Extent3d {
-                    width: copy_width,
-                    height: copy_height,
-                    depth_or_array_layers: 1,
-                },
-            );
-            return true;
-        }
-
-        stride_temp_buffer.clear();
-        let required = (aligned_bytes_per_row * copy_height) as usize;
-        if stride_temp_buffer.capacity() < required {
-            stride_temp_buffer.reserve(required - stride_temp_buffer.capacity());
-        }
-
-        for row in 0..copy_height {
-            let start = src_offset + (row * src_stride) as usize;
-            let end = start + bytes_per_row as usize;
-            if end > src.len() {
-                error!(
-                    "[RENDERER] {} {} plane truncated row (expected {} bytes, have {})",
-                    renderer_name,
-                    plane_name,
-                    end,
-                    src.len()
-                );
-                return false;
-            }
-            stride_temp_buffer.extend_from_slice(&src[start..end]);
-            let pad = aligned_bytes_per_row - bytes_per_row;
-            if pad > 0 {
-                stride_temp_buffer.extend(std::iter::repeat_n(0u8, pad as usize));
-            }
-        }
-
+        // Queue::write_texture packs rows into its own upload buffer when
+        // necessary. The 256-byte rule applies to buffer-to-texture commands.
         ctx.write_texture(
             wgpu::ImageCopyTexture {
                 texture,
@@ -92,10 +59,10 @@ impl super::Renderer {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            stride_temp_buffer,
+            &data,
             wgpu::ImageDataLayout {
                 offset: 0,
-                bytes_per_row: Some(aligned_bytes_per_row),
+                bytes_per_row: Some(bytes_per_row),
                 rows_per_image: Some(copy_height),
             },
             wgpu::Extent3d {
@@ -104,7 +71,6 @@ impl super::Renderer {
                 depth_or_array_layers: 1,
             },
         );
-
         true
     }
 
@@ -166,39 +132,40 @@ impl super::Renderer {
         let y_tex = self.nv12_y_texture.as_ref().unwrap();
         let uv_tex = self.nv12_uv_texture.as_ref().unwrap();
 
-        let uploaded = frame.storage.with_readable_bytes(|src| {
-            if !Self::upload_plane_texture(
-                &self.ctx,
-                &mut self.stride_temp_buffer,
-                self.name.as_str(),
-                y_tex,
-                src,
-                0,
-                y_stride,
-                width,
-                height,
-                1,
-                "NV12 Y",
-            ) {
-                return false;
-            }
-            if !Self::upload_plane_texture(
-                &self.ctx,
-                &mut self.stride_temp_buffer,
-                self.name.as_str(),
-                uv_tex,
-                src,
-                uv_offset as usize,
-                uv_stride,
-                uv_width,
-                uv_height,
-                2,
-                "NV12 UV",
-            ) {
-                return false;
-            }
-            true
-        });
+        let uploaded = frame.storage.with_readable_planes(
+            [(0, y_stride), (uv_offset as usize, uv_stride)],
+            |[y, uv]| {
+                if !Self::upload_plane_texture(
+                    &self.ctx,
+                    self.name.as_str(),
+                    y_tex,
+                    y.pixels,
+                    y.offset,
+                    y.stride,
+                    width,
+                    height,
+                    1,
+                    "NV12 Y",
+                ) {
+                    return false;
+                }
+                if !Self::upload_plane_texture(
+                    &self.ctx,
+                    self.name.as_str(),
+                    uv_tex,
+                    uv.pixels,
+                    uv.offset,
+                    uv.stride,
+                    uv_width,
+                    uv_height,
+                    2,
+                    "NV12 UV",
+                ) {
+                    return false;
+                }
+                true
+            },
+        );
         match uploaded {
             Ok(true) => {}
             Ok(false) => return false,
@@ -287,35 +254,36 @@ impl super::Renderer {
             self.create_p010_final_bind_group();
         }
 
-        let uploaded = frame.storage.with_readable_bytes(|src| {
-            Self::upload_plane_texture(
-                &self.ctx,
-                &mut self.stride_temp_buffer,
-                self.name.as_str(),
-                self.p010_y_texture.as_ref().expect("P010 Y texture exists"),
-                src,
-                0,
-                y_stride,
-                width,
-                height,
-                2,
-                "P010 Y",
-            ) && Self::upload_plane_texture(
-                &self.ctx,
-                &mut self.stride_temp_buffer,
-                self.name.as_str(),
-                self.p010_uv_texture
-                    .as_ref()
-                    .expect("P010 UV texture exists"),
-                src,
-                uv_offset as usize,
-                uv_stride,
-                uv_width,
-                uv_height,
-                4,
-                "P010 UV",
-            )
-        });
+        let uploaded = frame.storage.with_readable_planes(
+            [(0, y_stride), (uv_offset as usize, uv_stride)],
+            |[y, uv]| {
+                Self::upload_plane_texture(
+                    &self.ctx,
+                    self.name.as_str(),
+                    self.p010_y_texture.as_ref().expect("P010 Y texture exists"),
+                    y.pixels,
+                    y.offset,
+                    y.stride,
+                    width,
+                    height,
+                    2,
+                    "P010 Y",
+                ) && Self::upload_plane_texture(
+                    &self.ctx,
+                    self.name.as_str(),
+                    self.p010_uv_texture
+                        .as_ref()
+                        .expect("P010 UV texture exists"),
+                    uv.pixels,
+                    uv.offset,
+                    uv.stride,
+                    uv_width,
+                    uv_height,
+                    4,
+                    "P010 UV",
+                )
+            },
+        );
         match uploaded {
             Ok(true) => {}
             Ok(false) => return false,
@@ -492,54 +460,58 @@ impl super::Renderer {
         let u_tex = self.i420_u_texture.as_ref().unwrap();
         let v_tex = self.i420_v_texture.as_ref().unwrap();
 
-        let uploaded = frame.storage.with_readable_bytes(|src| {
-            if !Self::upload_plane_texture(
-                &self.ctx,
-                &mut self.stride_temp_buffer,
-                self.name.as_str(),
-                y_tex,
-                src,
-                0,
-                y_stride,
-                width,
-                height,
-                1,
-                "I420 Y",
-            ) {
-                return false;
-            }
-            if !Self::upload_plane_texture(
-                &self.ctx,
-                &mut self.stride_temp_buffer,
-                self.name.as_str(),
-                u_tex,
-                src,
-                u_offset as usize,
-                u_stride,
-                chroma_width,
-                chroma_height,
-                1,
-                "I420 U",
-            ) {
-                return false;
-            }
-            if !Self::upload_plane_texture(
-                &self.ctx,
-                &mut self.stride_temp_buffer,
-                self.name.as_str(),
-                v_tex,
-                src,
-                v_offset as usize,
-                v_stride,
-                chroma_width,
-                chroma_height,
-                1,
-                "I420 V",
-            ) {
-                return false;
-            }
-            true
-        });
+        let uploaded = frame.storage.with_readable_planes(
+            [
+                (0, y_stride),
+                (u_offset as usize, u_stride),
+                (v_offset as usize, v_stride),
+            ],
+            |[y, u, v]| {
+                if !Self::upload_plane_texture(
+                    &self.ctx,
+                    self.name.as_str(),
+                    y_tex,
+                    y.pixels,
+                    y.offset,
+                    y.stride,
+                    width,
+                    height,
+                    1,
+                    "I420 Y",
+                ) {
+                    return false;
+                }
+                if !Self::upload_plane_texture(
+                    &self.ctx,
+                    self.name.as_str(),
+                    u_tex,
+                    u.pixels,
+                    u.offset,
+                    u.stride,
+                    chroma_width,
+                    chroma_height,
+                    1,
+                    "I420 U",
+                ) {
+                    return false;
+                }
+                if !Self::upload_plane_texture(
+                    &self.ctx,
+                    self.name.as_str(),
+                    v_tex,
+                    v.pixels,
+                    v.offset,
+                    v.stride,
+                    chroma_width,
+                    chroma_height,
+                    1,
+                    "I420 V",
+                ) {
+                    return false;
+                }
+                true
+            },
+        );
         match uploaded {
             Ok(true) => {}
             Ok(false) => return false,

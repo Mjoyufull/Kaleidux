@@ -6,7 +6,6 @@ use image::{AnimationDecoder, ImageDecoder, codecs::gif::GifDecoder};
 use std::io::BufReader;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
 
 pub(crate) fn is_gif_path(path: &Path) -> bool {
@@ -52,7 +51,7 @@ pub(super) fn decode(
             let rgba = decoded.into_buffer();
             let (width, height) = rgba.dimensions();
             let frame = VideoFrame {
-                storage: VideoFrameStorage::Cpu(Arc::from(rgba.into_raw())),
+                storage: VideoFrameStorage::from(rgba.into_raw()),
                 width,
                 height,
                 stride: width * 4,

@@ -1213,6 +1213,8 @@ Kaleidux evaluates environment variables at startup and during playback to confi
 |---|---|---|---|
 | `KLD_NATIVE_HWDECODER` | String | `auto` | Native decoder preference: `software`/`none`, `vulkan`, `vaapi`, `nvdec`, `qsv`, or another available platform API. Hardware failure falls back through supported candidates then software. |
 | `KLD_NATIVE_SURFACE_IMPORT` | Boolean | `true` | Set to `0` to compare hardware decoding with CPU readback instead of GPU frame delivery. |
+| `KLD_NATIVE_WAYLAND_SURFACE` | Boolean | `true` | Allow native video presentation using the receiving surface's DMA-BUF format and modifier feedback. Set to `0` to force composition. |
+| `KLD_NATIVE_GL_SURFACE` | Boolean | `false` | Try EGL DMA-BUF sampling into an RGB Wayland buffer when the compositor cannot accept the NV12 buffer. Uses a second graphics context. Available for eligible SDR FFmpeg frames. |
 | `KLD_NATIVE_AUDIO_SINK` | String | `autoaudiosink` | GStreamer audio output element; `fakesink` permits silent timing tests. |
 | `WGPU_BACKEND` | String | automatic | WGPU rendering API, such as `vulkan` or `gl`; this does not choose the video decoder. |
 | `KLD_VIDEO_BACKEND` | String | `"auto"` | Fallback video backend request (`"auto"`, `"ffmpeg"`, `"mpv"`, `"appsink"`) when the `--video-backend` CLI flag is omitted. |

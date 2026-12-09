@@ -608,7 +608,7 @@ mod tests {
         let primary = subscriber(1);
         let fanout = NativeDecodeFanout::new(primary.clone());
         let frame = |pts| VideoFrame {
-            storage: crate::video::VideoFrameStorage::Cpu(Arc::from([0_u8; 4])),
+            storage: crate::video::VideoFrameStorage::from(vec![0_u8; 4]),
             width: 1,
             height: 1,
             stride: 4,

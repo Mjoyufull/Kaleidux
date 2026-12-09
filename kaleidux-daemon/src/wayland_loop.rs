@@ -363,8 +363,11 @@ pub async fn run(
         ctx.mark_due_layer_redraws(Instant::now());
         callback_flush_needed |= backend.sync_morph_surfaces(&mut ctx, &conn, &qh, loop_start);
         {
-            for (name, renderer) in &ctx.renderers {
-                if !renderer.can_present_native_wayland_surface() {
+            for (name, renderer) in &mut ctx.renderers {
+                if renderer.valid_content_type != crate::queue::ContentType::Video {
+                    renderer.release_native_rgb_surface();
+                    callback_flush_needed |= backend.retire_native_dmabuf_output(name);
+                } else if !renderer.can_present_native_wayland_surface() {
                     callback_flush_needed |= backend.hide_native_dmabuf(name);
                 }
             }

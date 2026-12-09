@@ -399,7 +399,6 @@ pub struct Renderer {
     shader_precompile_handle: Option<tokio::task::AbortHandle>,
 
     // Reusable buffer for stride conversion to avoid per-frame allocations
-    stride_temp_buffer: Vec<u8>,
 
     // Track prev_texture size for returning to pool
     prev_texture_size: Option<(u32, u32)>,
@@ -437,6 +436,7 @@ pub struct Renderer {
     final_p010_bind_group: Option<Arc<wgpu::BindGroup>>,
     final_i420_bind_group: Option<Arc<wgpu::BindGroup>>,
     native_wayland_snapshot_frame: Option<crate::video::VideoFrame>,
+    last_native_staging_use: Option<std::time::Instant>,
     active_yuv_source: Option<YuvSource>,
     composited_capture: Option<frame_capture::CompositedCapture>,
     layers: layers::Layers,
@@ -603,7 +603,6 @@ impl Renderer {
             last_video_source_size: None,
             last_video_presentation_size: None,
             shader_precompile_handle: None,
-            stride_temp_buffer: Vec::new(),
             prev_texture_size: None,
             nv12_y_texture: None,
             nv12_uv_texture: None,
@@ -632,6 +631,7 @@ impl Renderer {
             final_p010_bind_group: None,
             final_i420_bind_group: None,
             native_wayland_snapshot_frame: None,
+            last_native_staging_use: None,
             active_yuv_source: None,
             layers: layers::Layers::default(),
         };

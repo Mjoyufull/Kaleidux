@@ -113,6 +113,9 @@ impl Dispatch<WpImageDescriptionV1, DescriptionData> for super::WaylandBackend {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
+        if state.pending_color_descriptions.get(&data.output) != Some(description) {
+            return;
+        }
         match event {
             wp_image_description_v1::Event::Ready { identity } => {
                 state.apply_ready_color_description(description, data, u64::from(identity));
@@ -131,6 +134,7 @@ impl Dispatch<WpImageDescriptionV1, DescriptionData> for super::WaylandBackend {
                     data.policy,
                 );
                 description.destroy();
+                state.pending_color_descriptions.remove(&data.output);
             }
             _ => {}
         }

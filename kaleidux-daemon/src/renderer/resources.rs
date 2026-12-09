@@ -40,6 +40,7 @@ impl super::Renderer {
         self.nv12_y_view = None;
         self.nv12_uv_view = None;
         self.nv12_staging_size = None;
+        self.last_native_staging_use = None;
         // Cached copy commands reference these images; retirement must precede
         // any new allocation, including a driver reusing the same raw handle.
         self.native_dmabuf_interop = None;

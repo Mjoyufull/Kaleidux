@@ -12,20 +12,8 @@ impl super::Renderer {
         frame: &crate::video::VideoFrame,
         wayland_display: *mut c_void,
         surface_id: ObjectId,
-        output_size: (u32, u32),
     ) -> bool {
-        if self.layers.requires_composition()
-            || self.native_gl_surface_failed
-            || !native_gl_surface_enabled()
-        {
-            return false;
-        }
-        if frame.color != crate::video::VideoColorMetadata::default()
-            || frame.geometry
-                != crate::video::VideoGeometry::for_dimensions(frame.width, frame.height)
-        {
-            return false;
-        }
+        let output_size = (self.config.width, self.config.height);
         if self.native_gl_surface.is_none() {
             match super::native_gl_surface::NativeGlSurfaceRenderer::new(
                 wayland_display,
@@ -54,14 +42,18 @@ impl super::Renderer {
             .as_mut()
             .expect("native GL renderer initialized above")
             .present(frame, output_size);
-        if let Err(error) = result {
-            self.native_gl_surface = None;
-            self.native_gl_surface_failed = true;
-            warn!(
-                "[NATIVE-GL] {}: DMA-BUF presentation failed ({error:#}); retaining Vulkan single-copy composition",
-                self.name
-            );
-            return false;
+        match result {
+            Ok(true) => {}
+            Ok(false) => return false,
+            Err(error) => {
+                self.native_gl_surface = None;
+                self.native_gl_surface_failed = true;
+                warn!(
+                    "[NATIVE-GL] {}: DMA-BUF presentation failed ({error:#}); retaining Vulkan single-copy composition",
+                    self.name
+                );
+                return false;
+            }
         }
         if let Some(metrics) = &self.metrics {
             metrics.record_video_backend_metric(
@@ -71,8 +63,14 @@ impl super::Renderer {
         true
     }
 
-    pub(crate) fn native_gl_surface_requested() -> bool {
+    pub(crate) fn can_present_native_gl_frame(&self, frame: &crate::video::VideoFrame) -> bool {
         native_gl_surface_enabled()
+            && !self.native_gl_surface_failed
+            && super::native_gl_surface::supports_frame(frame)
+    }
+
+    pub(crate) fn release_native_rgb_surface(&mut self) -> bool {
+        self.native_gl_surface.take().is_some()
     }
 
     pub(crate) fn can_present_native_wayland_surface(&self) -> bool {
@@ -86,6 +84,15 @@ impl super::Renderer {
 
     pub(crate) fn retain_native_wayland_snapshot(&mut self, frame: &crate::video::VideoFrame) {
         self.native_wayland_snapshot_frame = frame.try_clone();
+    }
+
+    pub(crate) fn trim_native_staging_after_direct_present(&mut self) {
+        if self
+            .last_native_staging_use
+            .is_some_and(|last_use| last_use.elapsed() >= std::time::Duration::from_secs(1))
+        {
+            self.release_nv12_staging("steady native presentation");
+        }
     }
 
     /// Attribute a successful native present to the exact path that produced
@@ -260,6 +267,7 @@ impl super::Renderer {
             height,
         );
         self.native_dmabuf_interop = Some(interop);
+        self.last_native_staging_use = Some(std::time::Instant::now());
         copy_result
     }
 
@@ -481,7 +489,10 @@ impl super::Renderer {
 }
 
 fn native_gl_surface_enabled() -> bool {
-    parse_native_gl_surface_enabled(std::env::var("KLD_NATIVE_GL_SURFACE").ok().as_deref())
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        parse_native_gl_surface_enabled(std::env::var("KLD_NATIVE_GL_SURFACE").ok().as_deref())
+    })
 }
 
 fn parse_native_gl_surface_enabled(value: Option<&str>) -> bool {

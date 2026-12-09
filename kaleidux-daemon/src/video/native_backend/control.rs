@@ -29,6 +29,7 @@ struct ControlState {
 pub struct NativePlaybackControl {
     state: Mutex<ControlState>,
     wake: Condvar,
+    frame_wake: Condvar,
     playback: AtomicU8,
     seek_pending: AtomicBool,
     position_ns: AtomicU64,
@@ -50,6 +51,7 @@ impl NativePlaybackControl {
                 frame_demanded: true,
             }),
             wake: Condvar::new(),
+            frame_wake: Condvar::new(),
             playback: AtomicU8::new(PlaybackState::Paused.as_u8()),
             seek_pending: AtomicBool::new(false),
             position_ns: AtomicU64::new(0),
@@ -91,6 +93,7 @@ impl NativePlaybackControl {
         self.seek_pending.store(true, Ordering::Release);
         self.play_epoch.fetch_add(1, Ordering::Relaxed);
         drop(state);
+        self.frame_wake.notify_one();
         self.wake.notify_all();
         Ok(())
     }
@@ -114,6 +117,7 @@ impl NativePlaybackControl {
         self.playback
             .store(PlaybackState::Playing.as_u8(), Ordering::Release);
         drop(state);
+        self.frame_wake.notify_one();
         self.wake.notify_all();
     }
 
@@ -132,6 +136,7 @@ impl NativePlaybackControl {
         self.playback
             .store(PlaybackState::Stopped.as_u8(), Ordering::Release);
         drop(state);
+        self.frame_wake.notify_one();
         self.wake.notify_all();
     }
 
@@ -145,14 +150,16 @@ impl NativePlaybackControl {
         self.seek_pending.store(true, Ordering::Release);
         self.play_epoch.fetch_add(1, Ordering::Relaxed);
         drop(state);
+        self.frame_wake.notify_one();
         self.wake.notify_all();
     }
 
     pub fn request_frame(&self) {
         let mut state = self.state.lock();
-        state.frame_demanded = true;
-        drop(state);
-        self.wake.notify_all();
+        if !state.frame_demanded {
+            state.frame_demanded = true;
+            self.frame_wake.notify_one();
+        }
     }
 
     pub fn consume_frame_demand(&self) {
@@ -165,7 +172,7 @@ impl NativePlaybackControl {
             && state.seek_ns.is_none()
             && state.playback != PlaybackState::Stopped
         {
-            self.wake.wait(&mut state);
+            self.frame_wake.wait(&mut state);
         }
         state.playback != PlaybackState::Stopped
     }
@@ -272,14 +279,13 @@ impl NativePlaybackControl {
     }
 
     pub fn audio_position_ns(&self) -> Option<u64> {
-        let clock = self.audio_clock.lock();
-        let (position, observed, epoch) = (*clock)?;
+        if self.volume() == 0.0 || !self.is_playing() {
+            return None;
+        }
+        let (position, observed, epoch) = (*self.audio_clock.lock())?;
         let age = observed.elapsed();
-        (epoch == self.play_epoch()
-            && self.is_playing()
-            && self.volume() > 0.0
-            && age < std::time::Duration::from_millis(200))
-        .then(|| position.saturating_add(age.as_nanos().min(u64::MAX as u128) as u64))
+        (epoch == self.play_epoch() && age < std::time::Duration::from_millis(200))
+            .then(|| position.saturating_add(age.as_nanos().min(u64::MAX as u128) as u64))
     }
 }
 
