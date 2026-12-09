@@ -336,10 +336,13 @@ properties with `./target/release/kldctl web '{"accent":"#365785"}'` while
 playing `examples/scenes/web-clock`.
 
 Workshop projects can point to a video, local HTML or a 2D scene with
-images, labels, and sphere or box emitters. Image materials can set sprite size
+images, labels, sphere emitters, box emitters, and image-mask emitters.
+Image materials can set sprite size
 and blend additively. PKG textures support ordinary images
 and TEXV0005 RGBA or DXT1/3/5, with LZ4 payloads when `liblz4.so.1` is
-present. Set declared scene properties with
+present. Embedded MP4 textures loop silently through the FFmpeg executable
+at 480×270 and 15 fps. The decoder buffers only a few frames and advances
+with the visible scene. Set declared scene properties with
 `./target/release/kldctl workshop examples/scenes/workshop-sparks --property showcaption=false`.
 SceneScript, 3D meshes and the general Workshop material graph still need
 their own runtime work. The bundled bridge supports output and project
@@ -508,12 +511,22 @@ monitor-behavior = "independent"
 - `synchronized`: All outputs share one queue, one selection history, and one switch timer. Content switches simultaneously across all outputs.
 - `grouped`: Outputs in each subgroup share a queue, history, and switch timer, while separate groups cycle independently.
 
+Set `span = true` in `[global]` to share one image or video crop across
+the desktop. Kaleidux uses Wayland output geometry or X11 RandR geometry,
+including monitor offsets and gaps. The setting also synchronizes wallpaper
+selection. Use `-o all` when choosing the shared wallpaper manually.
+
+```sh
+./target/release/kldctl set "$HOME/Videos/wide.mp4" -o all
+```
+
 ### `[global]` Settings Reference
 
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `main-monitor` | String | `"auto"` | Default command output. Auto selects the largest active pixel area, then the lexically first name. A disconnected configured output falls back to auto. `-o all` explicitly targets all outputs. |
 | `monitor-behavior` | String or Table | `"independent"` | Output queue coordination: `"independent"`, `"synchronized"`, or `{ grouped = [["DP-1", "DP-2"]] }`. |
+| `span` | Boolean | `false` | Synchronize selection and crop an image or video across the desktop. Video uses the compositor renderer for the crop. |
 | `video-ratio` | Integer `0..=100` | `50` | Default probability percentage of selecting video over image when both exist in the directory (0 = images only, 100 = videos only). |
 | `sorting` | String | `"loveit"` | Selection algorithm: `"loveit"`, `"random"`, `"ascending"`, or `"descending"`. |
 | `transition-time` | Integer (ms) | `1000` | Default transition duration in milliseconds. |
@@ -527,7 +540,7 @@ monitor-behavior = "independent"
 | `long-video-excerpts` | Boolean | `true` | Give long videos multiple bounded slideshow excerpts. Applies only with more than one source. |
 | `margin` | Four nonnegative integers | `[0, 0, 0, 0]` | Physical-pixel insets: top, left, bottom, right. Unused space is black. |
 | `tile` | Boolean | `false` | Repeat images at their prepared pixel size rather than scaling to cover. Videos retain cover placement. |
-| `pause-on-fullscreen` | Boolean | `false` | Wayland-only occlusion heuristic. When `true`, steady video waits for compositor frame callbacks and freezes while occluded by a fullscreen window. Has no effect on X11. Default is `false`. |
+| `pause-on-fullscreen` | Boolean | `false` | Pace video with compositor frame callbacks on Wayland. Suspend each covered output on X11 when the focused EWMH window is fullscreen. |
 
 ### Output Settings Reference
 
@@ -854,7 +867,8 @@ For FFmpeg, `KLD_NATIVE_HWDECODER=software` or `--video-mode cpu` forces CPU dec
   - `"medium"`: Caps publication at 24 FPS.
   - `"low"`: Caps publication at 12 FPS.
 - `pause-on-fullscreen = false` is the default. Video continues advancing when covered by windows.
-- On Wayland, setting `pause-on-fullscreen = true` causes steady video rendering to pace through compositor frame callbacks. When an application covers the output in fullscreen mode, the compositor ceases frame callbacks to the layer surface, holding the wallpaper on its current frame and eliminating presentation work. This setting has no effect on X11.
+- On Wayland, setting `pause-on-fullscreen = true` paces steady video with compositor frame callbacks. When a compositor stops callbacks on a covered wallpaper, the last frame stays visible.
+- On X11, the same setting uses EWMH focus, fullscreen state, and window geometry to suspend covered outputs. Set an output's `pause-on-fullscreen` to override the global setting.
 
 ## History, Sorting, and Content Selection
 

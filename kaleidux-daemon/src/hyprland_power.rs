@@ -126,6 +126,24 @@ pub(crate) struct PowerUpdate {
     powered_on: Vec<(String, Duration)>,
 }
 
+#[cfg(feature = "display-x11")]
+impl PowerUpdate {
+    pub(crate) fn transition_only(self) -> Self {
+        Self {
+            transition: self.transition,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn outputs(powered_off: Vec<String>, powered_on: Vec<(String, Duration)>) -> Self {
+        Self {
+            transition: None,
+            powered_off,
+            powered_on,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PowerTransition {
     Suspended,

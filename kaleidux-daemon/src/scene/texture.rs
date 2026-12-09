@@ -10,9 +10,50 @@ const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_EDGE: u32 = 4096;
 
 pub(super) fn decode(bytes: &[u8]) -> Result<RgbaImage> {
-    if !bytes.starts_with(b"TEXV") {
-        return ordinary_image(bytes);
+    match read(bytes)? {
+        SceneTexture::Image(image) => Ok(image),
+        SceneTexture::Video { .. } => {
+            anyhow::bail!("Embedded video TEX requires video texture playback")
+        }
     }
+}
+
+pub(super) enum SceneTexture<'a> {
+    Image(RgbaImage),
+    Video {
+        payload: Cow<'a, [u8]>,
+        size: [u32; 2],
+    },
+}
+
+pub(super) fn read(bytes: &[u8]) -> Result<SceneTexture<'_>> {
+    if !bytes.starts_with(b"TEXV") {
+        return ordinary_image(bytes).map(SceneTexture::Image);
+    }
+    let TexMip {
+        format,
+        image_size,
+        size,
+        payload,
+    } = mip(bytes)?;
+    if is_mp4(&payload) {
+        return Ok(SceneTexture::Video { payload, size });
+    }
+    decode_mip(format, size, image_size, payload).map(SceneTexture::Image)
+}
+
+fn is_mp4(bytes: &[u8]) -> bool {
+    bytes.len() >= 12 && bytes.get(4..8) == Some(b"ftyp")
+}
+
+struct TexMip<'a> {
+    format: u32,
+    size: [u32; 2],
+    image_size: [u32; 2],
+    payload: Cow<'a, [u8]>,
+}
+
+fn mip(bytes: &[u8]) -> Result<TexMip<'_>> {
     // These fields follow the TEXV/TEXI/TEXB layout documented in Anima.
     let mut file = Cursor::new(bytes);
     let version = tag(&mut file, b"TEXV")?;
@@ -57,10 +98,20 @@ pub(super) fn decode(bytes: &[u8]) -> Result<RgbaImage> {
         Some(length) => Cow::Owned(decompress(payload, length)?),
         None => Cow::Borrowed(payload),
     };
-    anyhow::ensure!(
-        !(body >= 3 && payload.len() >= 12 && payload.get(4..8) == Some(b"ftyp")),
-        "Embedded video TEX requires video texture playback"
-    );
+    Ok(TexMip {
+        format,
+        size: [width, height],
+        image_size: [image_width, image_height],
+        payload,
+    })
+}
+
+fn decode_mip(
+    format: u32,
+    [width, height]: [u32; 2],
+    [image_width, image_height]: [u32; 2],
+    payload: Cow<'_, [u8]>,
+) -> Result<RgbaImage> {
     let image = if image::guess_format(&payload).is_ok() {
         ordinary_image(&payload)?
     } else {

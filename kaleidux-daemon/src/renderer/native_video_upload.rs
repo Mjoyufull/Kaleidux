@@ -74,7 +74,8 @@ impl super::Renderer {
     }
 
     pub(crate) fn can_present_native_wayland_surface(&self) -> bool {
-        !self.layers.requires_composition()
+        self.span_view.is_none()
+            && !self.layers.requires_composition()
             && self.margin == [0; 4]
             && !self.pause_on_fullscreen
             && self.valid_content_type == crate::queue::ContentType::Video

@@ -42,6 +42,8 @@ pub async fn run(
     )
     .await?;
 
+    let mut span_enabled = ctx.monitor_manager.spans_outputs();
+    sync_wallpaper_span(&mut ctx, &backend, span_enabled);
     ctx.initial_load();
 
     // ─── Main Loop ──────────────────────────────────────────────────────
@@ -249,6 +251,8 @@ pub async fn run(
         }
 
         // ─── Wayland-specific: orphan cleanup + resize ──────────────────
+        let topology_changed = backend.outputs_changed;
+        let pending_outputs = pending_renderer_adds.len();
 
         if backend.outputs_changed {
             backend.outputs_changed = false;
@@ -286,6 +290,13 @@ pub async fn run(
                 loop_start,
             )
             .await;
+        }
+        let span = ctx.monitor_manager.spans_outputs();
+        if span != span_enabled
+            || (span && (topology_changed || pending_outputs != pending_renderer_adds.len()))
+        {
+            span_enabled = span;
+            sync_wallpaper_span(&mut ctx, &backend, span);
         }
         callback_flush_needed |= crate::wayland::hotplug::drain_delayed_wsi_feedback(
             &mut ctx,
@@ -645,4 +656,46 @@ pub async fn run(
     drop(ctx);
 
     Ok(())
+}
+
+fn sync_wallpaper_span(
+    ctx: &mut MainLoopContext,
+    backend: &crate::wayland::WaylandBackend,
+    enabled: bool,
+) {
+    let outputs = if enabled {
+        backend
+            .output_state
+            .outputs()
+            .filter_map(|output| {
+                let info = backend.output_state.info(&output)?;
+                let (x, y) = info.logical_position.unwrap_or(info.location);
+                let (width, height) = info.logical_size.or_else(|| {
+                    use wayland_client::protocol::wl_output::Transform;
+                    let (mut width, mut height) =
+                        info.modes.iter().find(|mode| mode.current)?.dimensions;
+                    if matches!(
+                        info.transform,
+                        Transform::_90
+                            | Transform::_270
+                            | Transform::Flipped90
+                            | Transform::Flipped270
+                    ) {
+                        std::mem::swap(&mut width, &mut height);
+                    }
+                    let scale = info.scale_factor.max(1);
+                    Some((width / scale, height / scale))
+                })?;
+                let size = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
+                let name = info.name.unwrap_or_else(|| "unknown".to_owned());
+                (size.0 > 0 && size.1 > 0).then_some((name, (x, y, size.0, size.1)))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let views: HashMap<_, _> = renderer::layout::span_views(&outputs).collect();
+    for (name, renderer) in &mut ctx.renderers {
+        renderer.set_span_view(views.get(name.as_str()).copied());
+    }
 }

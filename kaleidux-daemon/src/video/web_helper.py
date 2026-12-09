@@ -164,7 +164,7 @@ def main():
             try:
                 with_socket.settimeout(.1)
                 with_socket.connect(str(address))
-                with_socket.sendall(b'{"method":"media_player_watch"}\n')
+                with_socket.sendall(b'{"method":"media_player_watch","params":{"player":null}}\n')
                 with_socket.setblocking(False)
             except OSError:
                 with_socket.close()

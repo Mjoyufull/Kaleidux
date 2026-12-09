@@ -12,6 +12,7 @@ import tomllib
 from urllib.parse import urlencode, urlsplit
 from urllib.request import urlopen
 
+from desktop_config import settings
 from morph_ipc import client_binary
 
 CONDITIONS = {
@@ -138,6 +139,7 @@ def with_inputs(layer, inputs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, help="Read settings from [global.weather]")
     parser.add_argument("condition", nargs="?", help="clear, clouds, drizzle, fog, rain, downpour, snow, blizzard or thunderstorm")
     parser.add_argument("--location", nargs=2, type=float, metavar=("LAT", "LON"),
                         help="Fetch live conditions from Open-Meteo")
@@ -148,8 +150,30 @@ def main():
     parser.add_argument("--mapping", type=Path, help="TOML [conditions] table")
     parser.add_argument("--output", "-o")
     parser.add_argument("--fps", type=frame_rate, default=30)
+    try:
+        config = settings(sys.argv[1:], "weather")
+        for option, default in (("fps", 30), ("interval", 1800), ("output", None)):
+            if option in config:
+                parser.set_defaults(**{option: config.get(option, default)})
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     args = parser.parse_args()
-    conditions = CONDITIONS
+    if args.condition is None and args.location is None and args.source is None:
+        args.condition = config.get("condition")
+        args.location = config.get("location")
+        args.source = config.get("source")
+    try:
+        args.fps = frame_rate(str(args.fps))
+    except argparse.ArgumentTypeError as error:
+        parser.error(str(error))
+    conditions = dict(CONDITIONS)
+    mappings = config.get("mappings", {})
+    if not isinstance(mappings, dict) or any(
+        not isinstance(layers, list) or any(not isinstance(layer, str) for layer in layers)
+        for layers in mappings.values()
+    ):
+        parser.error("Use [global.weather.mappings] with arrays of layer names")
+    conditions.update((name.casefold(), layers) for name, layers in mappings.items())
     if args.mapping:
         try:
             with args.mapping.open("rb") as file:
@@ -160,10 +184,13 @@ def main():
         parser.error("Use a [conditions] table with an array of layer names for each condition")
     if sum(option is not None for option in (args.condition, args.location, args.source)) != 1:
         parser.error("Choose a condition, --location LAT LON, or --source URL")
-    if args.interval < 1:
+    if type(args.interval) is not int or args.interval < 1:
         parser.error("Use a positive --interval")
     source = args.source
-    if args.location:
+    if args.location is not None:
+        if (not isinstance(args.location, list) or len(args.location) != 2
+                or any(type(value) not in (int, float) for value in args.location)):
+            parser.error("Use a location with a latitude and longitude")
         latitude, longitude = args.location
         if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
             parser.error("Invalid latitude or longitude")
@@ -177,7 +204,7 @@ def main():
             "forecast_hours": 1,
         })
         source = f"https://api.open-meteo.com/v1/forecast?{query}"
-    if source and urlsplit(source).scheme not in ("http", "https"):
+    if source and (not isinstance(source, str) or urlsplit(source).scheme not in ("http", "https")):
         parser.error("Weather sources must use HTTP or HTTPS")
     kldctl = client_binary()
     output = ["--output", args.output] if args.output else []

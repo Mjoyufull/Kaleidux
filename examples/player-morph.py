@@ -15,6 +15,7 @@ import tempfile
 from time import monotonic
 
 
+from desktop_config import settings
 from morph_ipc import Subscription, client_binary, exchange, socket_path
 from player_layout import in_rect, load_layout
 from player_lyrics import Lyrics
@@ -86,20 +87,22 @@ def glass_layers(args, track, when, lines, prefix):
     def rect(x, y, w, h):
         return ",".join(f"{value:.6f}" for value in (left+x*width, top+y*height, w*width, h*height))
 
-    def plate(name, box, action=None):
-        spec = f"{name}|rect={rect(*box)}"
+    def plate(name, box, action=None, absolute=False):
+        bounds = ",".join(f"{value:.6f}" for value in box) if absolute else rect(*box)
+        spec = f"{name}|rect={bounds}"
         return f"{spec}|action={prefix}{action}" if action else spec
 
-    def label(value, box, colour, font, align="left", action=None):
+    def label(value, box, colour, font, align="left", action=None, absolute=False):
         text = " ".join(value.replace("|", " ").split())[:120]
         if text:
-            return plate(f"text={text}|font={font}|colour={colour}|fit=contain|align={align}", box, action)
+            return plate(f"text={text}|font={font}|colour={colour}|fit=contain|align={align}", box, action, absolute)
         return None
 
     layout = args.layout
     art = args.art or (Path(track["artwork_path"]) if track["artwork_path"] else None)
     has_art = layout.artwork and art and art.is_file() and "|" not in str(art)
     rects = layout.rects if has_art else layout.no_art
+    lyric_rect = args.lyrics_rect or in_rect(args.rect, rects["lyrics"])
     card = [plate(layout.card, rects["card"])] if layout.card else []
     if has_art:
         card.append(plate(f"image={art.absolute()}|fit=cover|radius=0.19", rects["artwork"]))
@@ -131,7 +134,10 @@ def glass_layers(args, track, when, lines, prefix):
         position = (track["position_us"] or 0) / 1_000_000
         current = bisect_right(when, position) - 1
         font = args.lyrics_font or args.font
-        if args.lyrics_mode == "focus":
+        if args.lyrics_mode == "caption":
+            rows = [(current, (.03, 0, .94, .47))]
+            plate_name, align = None, "center"
+        elif args.lyrics_mode == "focus":
             rows = [(max(0, current), (.07, .15, .86, .20))]
             plate_name, align = "glass-shade", "center"
         elif args.lyrics_mode == "stack":
@@ -147,16 +153,18 @@ def glass_layers(args, track, when, lines, prefix):
                     (current + 2, (.05, .396, .89, .065))]
             plate_name, align = "glass-shade", "left"
         if any(0 <= index < len(lines) and lines[index] for index, _ in rows):
-            captions.append(plate(plate_name, rects["lyrics"]))
+            if plate_name:
+                captions.append(plate(plate_name, lyric_rect, absolute=True))
             for index, box in rows:
                 if 0 <= index < len(lines):
                     active = index == current or (args.lyrics_mode == "focus" and current < 0)
                     action = f"seek-{index}" if track["can_seek"] else None
                     x, y, w, h = box
-                    box = in_rect(rects["lyrics"], (x, y / .47, w, h / .47))
+                    box = in_rect(lyric_rect, (x, y / .47, w, h / .47))
                     captions.append(label(lines[index], box, args.colour if active else args.dim,
-                                          emphasis(font) if active else font, align, action))
-    return ([entry for entry in card if entry], controls, [entry for entry in captions if entry], progress)
+                                          emphasis(font) if active else font, align, action, absolute=True))
+    captions = [entry for entry in captions if entry]
+    return ([entry for entry in card if entry], controls, captions, progress) if args.card else ([], [], captions, [])
 
 
 def desktop_font():
@@ -215,6 +223,7 @@ def show_player(args, provider, actions, state):
         groups[f"{args.group}-progress"] = (21, 170, [])
     generation, player, track, prefix = None, None, None, ""
     last_progress = None
+    last_playing = None
     status_error = None
     socket = args.socket or socket_path()
     with subprocess.Popen(watch, stdout=subprocess.PIPE) as watcher, selectors.DefaultSelector() as events:
@@ -253,13 +262,20 @@ def show_player(args, provider, actions, state):
                 if next_generation != generation:
                     generation = next_generation
                     prefix = "player-" + secrets.token_hex(4) + "."
-                (when, lines), error = provider.update(track)
+                now = monotonic()
+                if track and track["state"] == "playing":
+                    last_playing = now
+                visible = args.visibility == "present" or (
+                    last_playing is not None and now - last_playing < args.linger
+                ) or (track and track["state"] == "playing")
+                visible_track = track if visible else None
+                (when, lines), error = provider.update(visible_track)
                 if error:
                     print(f"player-morph: {error}", file=sys.stderr)
                 if args.lyrics_mode == "off":
                     when, lines = [], []
-                stacks = glass_layers(args, track, when, lines, prefix) if args.style == "glass" else (
-                    retro_layers(args, track, when, lines, prefix),
+                stacks = glass_layers(args, visible_track, when, lines, prefix) if args.style == "glass" else (
+                    retro_layers(args, visible_track, when, lines, prefix),
                 )
                 for group, layers in zip(groups, stacks):
                     order, enter, previous = groups[group]
@@ -340,6 +356,7 @@ def seek_position(socket, player, track, position):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--config", type=Path, help="Read settings from [global.player]")
     cli.add_argument("--player")
     cli.add_argument("-o", "--output")
     cli.add_argument("--socket", type=Path)
@@ -348,7 +365,11 @@ def main():
                      help="Show the glass player's seek bar")
     cli.add_argument("--extended-controls", action=argparse.BooleanOptionalAction, default=True,
                      help="Show shuffle and repeat when the player exposes them")
-    cli.add_argument("--lyrics-mode", choices=("scroll", "focus", "stack", "off"),
+    cli.add_argument("--visibility", choices=("present", "playing"), default="present")
+    cli.add_argument("--linger", type=float, default=3, help="Seconds to stay visible after playback pauses")
+    cli.add_argument("--card", action=argparse.BooleanOptionalAction, default=True)
+    cli.add_argument("--lyrics-rect", type=rect_arg, help="Independent glass lyric bounds x,y,width,height")
+    cli.add_argument("--lyrics-mode", choices=("scroll", "focus", "stack", "caption", "off"),
                      default="scroll", help="Use scrolling context, one line, three centered lines, or hide lyrics")
     lyric_source = cli.add_mutually_exclusive_group()
     lyric_source.add_argument("--lyrics", type=Path, help="Timed LRC file for the current track")
@@ -364,11 +385,43 @@ def main():
     cli.add_argument("--layout", type=Path, help="TOML recipe for the glass player's layout")
     actions = ("previous", "play-pause", "next", "play", "pause")
     cli.add_argument("action", choices=("show", *actions), default="show", nargs="?")
+    try:
+        defaults = settings(sys.argv[1:], "player")
+        for action in cli._actions:
+            name = action.dest.replace("_", "-")
+            if name not in defaults or action.dest in ("config", "action"):
+                continue
+            value = defaults[name]
+            if action.dest in ("rect", "lyrics_rect") and isinstance(value, list):
+                value = ",".join(map(str, value))
+            if action.type:
+                if isinstance(value, str):
+                    value = action.type(value)
+                elif action.type is not float or type(value) not in (float, int):
+                    raise ValueError(f"Invalid player setting {name}: {value}")
+            if isinstance(value, Path):
+                value = value.expanduser()
+            if action.choices and value not in action.choices:
+                raise ValueError(f"Invalid player setting {name}: {value}")
+            if isinstance(action.default, bool) and not isinstance(value, bool):
+                raise ValueError(f"Player setting {name} requires true or false")
+            if action.type is None and not isinstance(action.default, bool) and not isinstance(value, str):
+                raise ValueError(f"Player setting {name} requires text")
+            cli.set_defaults(**{action.dest: value})
+    except (OSError, ValueError, argparse.ArgumentTypeError) as error:
+        cli.error(str(error))
     args = cli.parse_args()
+    if not 0 <= args.linger <= 3600:
+        cli.error("Use a linger time between 0 and 3600 seconds")
+    if args.style == "retro" and (args.lyrics_rect is not None or not args.card or args.lyrics_mode == "caption"):
+        cli.error("Independent lyrics and caption mode require the glass player")
     if "|" in args.font or "|" in (args.lyrics_font or ""):
         cli.error("The font description cannot contain |")
     if not 1 <= len(args.group) <= (55 if args.style == "glass" else 64):
         cli.error("Group name is too long for this player style")
+    for field in ("art", "lyrics", "lyrics_dir", "layout"):
+        if value := getattr(args, field):
+            setattr(args, field, value.expanduser())
     if args.lyrics and args.fetch_lyrics:
         cli.error("Use --lyrics or --fetch-lyrics, or combine --lyrics-dir with --fetch-lyrics")
     if args.lyrics_dir and not args.lyrics_dir.is_dir():

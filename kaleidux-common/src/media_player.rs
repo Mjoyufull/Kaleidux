@@ -12,6 +12,10 @@ pub struct MediaPlayerRequest {
 pub enum MediaPlayerAction {
     #[default]
     Status,
+    List,
+    Focus {
+        name: Option<String>,
+    },
     Play,
     Pause,
     PlayPause,

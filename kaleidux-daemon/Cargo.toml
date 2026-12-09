@@ -41,6 +41,7 @@ retroarch-shaders = [
     "dep:librashader-common",
     "dep:librashader-pack",
     "dep:librashader-presets",
+    "dep:librashader-preprocess",
     "dep:librashader-runtime",
     "dep:librashader-runtime-wgpu",
 ]
@@ -69,7 +70,8 @@ naga = { workspace = true }
 # This runtime shares wgpu 23 with the renderer.
 librashader-common = { version = "=0.6.3", optional = true }
 librashader-pack = { version = "=0.6.3", optional = true }
-librashader-presets = { version = "=0.6.3", optional = true }
+librashader-presets = { version = "=0.6.3", optional = true, features = ["parse_legacy_glsl"] }
+librashader-preprocess = { version = "=0.6.3", optional = true }
 librashader-runtime = { version = "=0.6.3", optional = true }
 librashader-runtime-wgpu = { version = "=0.6.3", features = ["stable"], optional = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util", "fs", "time", "sync", "signal", "macros", "process"] }

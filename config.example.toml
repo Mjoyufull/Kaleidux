@@ -27,6 +27,8 @@ main-monitor = "auto"
 #   "synchronized" - All monitors show the same wallpaper
 #   "grouped"      - Group specific monitors together
 monitor-behavior = "independent"
+# Share one crop across the logical desktop and synchronize wallpaper selection.
+# span = true
 
 # Default video/image ratio (0-100):
 #   0   = images only
@@ -64,9 +66,8 @@ margin = [0, 0, 0, 0]
 # Repeat images at their prepared pixel size instead of scaling them to cover.
 tile = false
 
-# Wayland-only power-saving heuristic. When true, steady video waits for
-# compositor frame callbacks and holds its current frame while a fullscreen
-# window occludes the wallpaper. Disabled by default so video always advances.
+# On Wayland, pace steady video with compositor frame callbacks. On X11,
+# suspend outputs fully covered by the focused fullscreen window.
 pause-on-fullscreen = false
 
 
@@ -100,6 +101,39 @@ script-tick-interval = 1
 # pause-below = 20
 # pause-on-battery = false
 # video-fps = "low" # Cap FFmpeg, GStreamer and composed mpv playback while on battery.
+
+# Start the optional providers with python3 examples/desktop-morphs.py.
+# Codec playback, layer rules and the favorite heart are owned by the daemon.
+#
+# [[global.morphs]]
+# recipe = "~/.config/kaleidux/widgets/panel.toml"
+# output = "DP-1"
+# variables = { title = "Kaleidux" }
+#
+# [global.player]
+# enable = true
+# output = "DP-1"
+# visibility = "playing" # "present" also shows an already paused player.
+# linger = 3
+# style = "glass"
+# card = true # Use false for lyrics alone.
+# lyrics-mode = "caption" # scroll, focus, stack, caption, or off.
+# lyrics-rect = [0.15, 0.85, 0.70, 0.10]
+# fetch-lyrics = true
+# font = "Sans 24"
+# layout = "~/.config/kaleidux/widgets/player-wide.toml"
+#
+# [global.weather]
+# enable = true
+# location = [51.5, -0.12] # Or set condition = "rain" for a fixed effect.
+# interval = 1800
+# fps = 30
+# output = "all"
+#
+# [global.weather.mappings]
+# drizzle = ["drizzle|intensity=0.6"]
+# thunderstorm = ["storm", "lightning"]
+# clear = []
 
 # ┌─────────────────────────────────────────────────────────────────────────────┐
 # │  DEFAULT OUTPUT SETTINGS (applies to all outputs unless overridden)         │

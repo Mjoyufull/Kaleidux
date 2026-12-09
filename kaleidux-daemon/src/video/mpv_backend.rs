@@ -97,13 +97,9 @@ impl MpvPlayer {
         let hwdec_mode = mpv_hwdec_mode(adapter_vendor);
         let mpv = Mpv::with_initializer(|init| {
             init.set_option("vo", "libmpv")?;
-            if volume > f64::EPSILON {
-                init.set_option("audio", "yes")?;
-            } else {
-                init.set_option("audio", "no")?;
-                // Leave the real audio output available for later unmute.
-                // Disabling track selection avoids decoding while muted.
-            }
+            // Disable selection while muted so mpv skips decoding audio it cannot play.
+            let track = if volume > f64::EPSILON { "auto" } else { "no" };
+            init.set_option("aid", track)?;
             init.set_option("loop-file", "inf")?;
             if let Some(window) = playback_window {
                 init.set_option("start", (window.start_ns as f64 / 1e9).to_string())?;
@@ -123,6 +119,10 @@ impl MpvPlayer {
             init.set_option("msg-level", msg_level.as_str())?;
             init.set_option("hwdec", hwdec_mode.as_str())?;
             apply_fast_gpu_options(&init);
+            #[cfg(feature = "network-sources")]
+            if uri.starts_with("https://") || uri.starts_with("http://") {
+                init.set_option("user-agent", crate::media_source::network::USER_AGENT)?;
+            }
             if let Err(error) = init.set_option("sws-fast", true) {
                 warn!("[VIDEO] libmpv ignored sws-fast option: {}", error);
             }

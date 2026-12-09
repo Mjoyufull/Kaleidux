@@ -51,6 +51,10 @@ pub struct MonitorManager {
 }
 
 impl MonitorManager {
+    pub(crate) fn spans_outputs(&self) -> bool {
+        self.config.global.span
+    }
+
     pub(crate) fn battery_policy(&self) -> Option<crate::runtime::battery::BatteryPolicy> {
         self.config.global.battery
     }

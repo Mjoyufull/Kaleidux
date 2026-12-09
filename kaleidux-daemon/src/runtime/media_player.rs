@@ -69,6 +69,7 @@ mod mpris {
         requests: Arc<Semaphore>,
         connection: Arc<Mutex<Option<DBusConnection>>>,
         feed: Arc<tokio::sync::Mutex<Weak<Feed>>>,
+        focus: Arc<Mutex<Option<String>>>,
     }
 
     impl Client {
@@ -77,11 +78,20 @@ mod mpris {
                 requests: Arc::new(Semaphore::new(4)),
                 connection: Arc::new(Mutex::new(None)),
                 feed: Arc::new(tokio::sync::Mutex::new(Weak::new())),
+                focus: Arc::new(Mutex::new(None)),
             }
         }
 
         pub(crate) async fn handle(&self, request: MediaPlayerRequest) -> Response {
-            self.request(request, false).await
+            let change_focus = matches!(request.action, MediaPlayerAction::Focus { .. });
+            let response = self.request(request, false).await;
+            if change_focus
+                && matches!(response, Response::Ok)
+                && let Some(feed) = self.feed.lock().await.upgrade()
+            {
+                feed.refresh();
+            }
+            response
         }
 
         async fn request(&self, request: MediaPlayerRequest, wait: bool) -> Response {
@@ -100,11 +110,12 @@ mod mpris {
             let cancel = Cancellable::new();
             let worker_cancel = cancel.clone();
             let connection = self.connection.clone();
+            let focus = self.focus.clone();
             let worker = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
                 let bus = session_bus(&connection, &worker_cancel)
                     .context("Cannot connect to the desktop session bus")?;
-                execute(&bus, request, &worker_cancel)
+                execute(&bus, request, &worker_cancel, &focus)
             });
             match tokio::time::timeout(REQUEST_TIMEOUT, worker).await {
                 Ok(Ok(Ok(response))) => response,
@@ -248,6 +259,7 @@ mod mpris {
         connection: &DBusConnection,
         request: MediaPlayerRequest,
         cancel: &Cancellable,
+        focus: &Mutex<Option<String>>,
     ) -> Result<Response> {
         let answer = connection.call_sync(
             Some("org.freedesktop.DBus"),
@@ -266,6 +278,23 @@ mod mpris {
         names.retain(|name| name.starts_with(NAME_PREFIX));
         names.sort_unstable();
 
+        if matches!(request.action, MediaPlayerAction::List) {
+            return Ok(Response::MediaPlayers(names));
+        }
+        if let MediaPlayerAction::Focus { name } = &request.action {
+            let name = name
+                .as_ref()
+                .map(|name| {
+                    named_player(&names, name)
+                        .cloned()
+                        .context("No matching desktop player")
+                })
+                .transpose()?;
+            *focus
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Desktop player focus state is poisoned"))? = name;
+            return Ok(Response::Ok);
+        }
         let mut selected = None;
         if let Some(player) = request.player {
             if let Some(name) = named_player(&names, &player) {
@@ -273,32 +302,42 @@ mod mpris {
                 selected = Some((name, state, properties));
             }
         } else {
-            let mut last_error = None;
-            for name in &names {
-                let (state, properties) = match read_properties(connection, name, cancel) {
-                    Ok(player) => player,
-                    Err(error) => {
-                        last_error = Some(error);
-                        if cancel.is_cancelled() {
-                            break;
-                        }
-                        continue;
-                    }
-                };
-                if selected
-                    .as_ref()
-                    .is_none_or(|(_, previous, _)| state > *previous)
-                {
-                    selected = Some((name, state, properties));
-                }
-                if state == PlaybackState::Playing {
-                    break;
-                }
-            }
-            if selected.is_none()
-                && let Some(error) = last_error
+            let preferred = focus
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Desktop player focus state is poisoned"))?
+                .clone();
+            if let Some(name) = names.iter().find(|name| Some(*name) == preferred.as_ref())
+                && let Ok((state, properties)) = read_properties(connection, name, cancel)
             {
-                return Err(error.context("Cannot inspect desktop players"));
+                selected = Some((name, state, properties));
+            } else {
+                let mut last_error = None;
+                for name in &names {
+                    let (state, properties) = match read_properties(connection, name, cancel) {
+                        Ok(player) => player,
+                        Err(error) => {
+                            last_error = Some(error);
+                            if cancel.is_cancelled() {
+                                break;
+                            }
+                            continue;
+                        }
+                    };
+                    if selected
+                        .as_ref()
+                        .is_none_or(|(_, previous, _)| state > *previous)
+                    {
+                        selected = Some((name, state, properties));
+                    }
+                    if state == PlaybackState::Playing {
+                        break;
+                    }
+                }
+                if selected.is_none()
+                    && let Some(error) = last_error
+                {
+                    return Err(error.context("Cannot inspect desktop players"));
+                }
             }
         }
 
@@ -376,6 +415,8 @@ mod mpris {
                 ("SetPosition", Some((track, position_us).to_variant()))
             }
             MediaPlayerAction::Status
+            | MediaPlayerAction::List
+            | MediaPlayerAction::Focus { .. }
             | MediaPlayerAction::Shuffle { .. }
             | MediaPlayerAction::Repeat { .. } => {
                 unreachable!("status and settings handled above")

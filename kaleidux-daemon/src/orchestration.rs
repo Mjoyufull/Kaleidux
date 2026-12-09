@@ -192,6 +192,8 @@ pub struct GlobalConfig {
     #[serde(default)]
     pub monitor_behavior: MonitorBehavior,
     #[serde(default)]
+    pub span: bool,
+    #[serde(default)]
     pub _custom_transitions: bool,
     pub video_ratio: Option<u8>,
     pub transition_time: Option<u32>,
@@ -249,6 +251,7 @@ impl Default for GlobalConfig {
             desktop_audio_source: None,
             layer_rules: Vec::new(),
             monitor_behavior: MonitorBehavior::default(),
+            span: false,
             _custom_transitions: false,
             video_ratio: None,
             transition_time: None,
@@ -355,10 +358,13 @@ impl Config {
     }
 
     pub(crate) fn from_parts(
-        global: GlobalConfig,
+        mut global: GlobalConfig,
         any: PartialOutputConfig,
         outputs: HashMap<String, PartialOutputConfig>,
     ) -> Self {
+        if global.span {
+            global.monitor_behavior = MonitorBehavior::Synchronized;
+        }
         let regex_outputs = Self::compile_regex_outputs(&outputs);
         Self {
             global,

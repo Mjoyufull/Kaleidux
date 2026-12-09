@@ -195,6 +195,7 @@ impl super::Renderer {
             return;
         }
 
+        self.prev_span_source = self.current_span_source;
         if let Some(curr) = self.current_texture.take() {
             self.prev_texture_view = self.current_texture_view.take();
             self.prev_texture = Some(curr);
@@ -249,6 +250,7 @@ impl super::Renderer {
         self.current_texture = Some(composition_texture);
         self.current_texture_view = Some(composition_view);
         self.current_texture_size = Some((self.config.width.max(1), self.config.height.max(1)));
+        self.current_span_source = false;
         self.current_aspect = self.config.width.max(1) as f32 / self.config.height.max(1) as f32;
         self.transition_active = false;
         self.transition_just_completed = false;

@@ -63,6 +63,10 @@ impl Feed {
         self.events.subscribe()
     }
 
+    pub(super) fn refresh(&self) {
+        self.events.send_replace(());
+    }
+
     pub(super) fn is_closed(&self) -> bool {
         self.bus.is_closed()
     }

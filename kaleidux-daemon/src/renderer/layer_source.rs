@@ -30,6 +30,7 @@ pub(crate) struct PreparedLayer {
     pub(super) source: String,
     pub(crate) fragment_only: bool,
     pub(crate) assets: [Option<image::RgbaImage>; 4],
+    pub(crate) video: Option<super::layer_shadertoy::video::Clip>,
     pub(crate) rectangle: Option<[f32; 4]>,
     pub(crate) particle_count: u32,
     pub(crate) additive: bool,
@@ -47,7 +48,11 @@ impl PreparedLayer {
             .iter()
             .flatten()
             .map(|asset| asset.as_raw().len())
-            .sum()
+            .sum::<usize>()
+            + self
+                .video
+                .as_ref()
+                .map_or(0, super::layer_shadertoy::video::Clip::bytes)
     }
 }
 
@@ -183,8 +188,19 @@ impl PreparedLayers {
             if selection.stage == LayerStage::Filter
                 && path.extension().is_some_and(|ext| ext == "glslp")
             {
-                for pass in preset_paths(path)? {
-                    shaders.push(prepare_layer(selection.stage, &pass.to_string_lossy())?);
+                let simple = preset_paths(path).and_then(|paths| {
+                    paths
+                        .into_iter()
+                        .map(|pass| prepare_layer(selection.stage, &pass.to_string_lossy()))
+                        .collect::<Result<Vec<_>>>()
+                });
+                match simple {
+                    Ok(passes) => shaders.extend(passes),
+                    #[cfg(feature = "retroarch-shaders")]
+                    Err(_) if selection.layers.len() == 1 => {
+                        return super::layer_retro::prepare(path, selection.fps);
+                    }
+                    Err(error) => return Err(error),
                 }
             } else {
                 shaders.push(
@@ -462,6 +478,7 @@ fn prepare_layer_in(
         source,
         fragment_only,
         assets,
+        video: None,
         rectangle,
         particle_count: 0,
         additive,
@@ -487,6 +504,7 @@ pub(crate) fn prepare_bitmap_layer(
         source,
         fragment_only: false,
         assets: [Some(bitmap), None, None, None],
+        video: None,
         rectangle,
         particle_count: 0,
         additive: false,
@@ -526,6 +544,7 @@ pub(crate) fn prepare_particle_layer(
         source,
         fragment_only: false,
         assets: [Some(bitmap), None, None, None],
+        video: None,
         rectangle: None,
         particle_count: count,
         additive: false,

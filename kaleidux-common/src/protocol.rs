@@ -172,6 +172,7 @@ pub enum BlacklistCommand {
 pub enum Response {
     WallpaperInfo(WallpaperInfo),
     MediaPlayer(Option<crate::MediaPlayerStatus>),
+    MediaPlayers(Vec<String>),
     /// The Unix socket sends these bytes directly. Errors remain JSON.
     #[serde(skip)]
     FramePng(Vec<u8>),

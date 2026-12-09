@@ -12,6 +12,8 @@ layout(set = 0, binding = 0) uniform TransitionUniforms {
     float next_aspect;
     vec4 params[7];
     vec4 placement;
+    vec4 prev_crop;
+    vec4 next_crop;
 };
 
 #define ratio screen_aspect
@@ -44,6 +46,7 @@ vec4 getFromColor(vec2 uv) {
     vec2 uv_c = placement.z > 0.5
         ? fract(uv * placement.xy / vec2(textureSize(sampler2D(t_prev, s_linear), 0)))
         : cover(uv, screen_aspect, prev_aspect);
+    if (prev_crop.z > 0.0) uv_c = prev_crop.xy + uv * prev_crop.zw;
     return texture(sampler2D(t_prev, s_linear), uv_c);
 }
 
@@ -51,6 +54,7 @@ vec4 getToColor(vec2 uv) {
     vec2 uv_c = placement.w > 0.5
         ? fract(uv * placement.xy / vec2(textureSize(sampler2D(t_next, s_linear), 0)))
         : cover(uv, screen_aspect, next_aspect);
+    if (next_crop.z > 0.0) uv_c = next_crop.xy + uv * next_crop.zw;
     return texture(sampler2D(t_next, s_linear), uv_c);
 }
 "#;

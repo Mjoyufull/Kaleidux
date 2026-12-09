@@ -77,6 +77,8 @@ pub(crate) fn open_with_properties(
         let layers = workshop::load(path, overrides)?;
         let fps = if layers.iter().any(|layer| layer.particle_count != 0) {
             30
+        } else if layers.iter().any(|layer| layer.video.is_some()) {
+            15
         } else {
             0
         };

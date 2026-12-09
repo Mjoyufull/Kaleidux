@@ -32,6 +32,8 @@ struct TransitionUniforms {
     // But WGSL array stride rules apply (16 bytes). vec4 is 16 bytes.
     params: array<vec4<f32>, 7>,
     placement: vec4<f32>,
+    prev_crop: vec4<f32>,
+    next_crop: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> uniforms: TransitionUniforms;
@@ -77,7 +79,9 @@ fn fs_blit(in: VertexOutput) -> @location(0) vec4<f32> {
     var uv = in.uv;
     if (uniforms.progress >= 1.0) {
         // Blitting raw content (image/video), apply cover
-        if (uniforms.placement.w > 0.5) {
+        if (uniforms.next_crop.z > 0.0) {
+            uv = uniforms.next_crop.xy + uv * uniforms.next_crop.zw;
+        } else if (uniforms.placement.w > 0.5) {
             uv = fract(uv * uniforms.placement.xy / vec2<f32>(textureDimensions(t_diffuse)));
         } else {
             uv = cover(uv, uniforms.screen_aspect, uniforms.next_aspect);

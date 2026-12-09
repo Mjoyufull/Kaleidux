@@ -38,6 +38,7 @@ impl super::Renderer {
                 self.current_texture = Some(output);
                 self.current_texture_size = Some((width, height));
                 self.current_aspect = width as f32 / height as f32;
+                self.current_span_source = false;
                 self.active_yuv_source = None;
                 return;
             }
@@ -76,6 +77,7 @@ impl super::Renderer {
         }
         self.current_texture_size = Some((width, height));
         self.current_aspect = width as f32 / height as f32;
+        self.current_span_source = false;
         self.active_yuv_source = None;
     }
 

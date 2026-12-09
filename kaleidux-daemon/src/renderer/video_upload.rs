@@ -95,6 +95,7 @@ impl super::Renderer {
                 return;
             }
             self.current_aspect = frame.geometry.display_aspect();
+            self.current_span_source = true;
             self.finish_video_frame_upload(is_first_frame_after_switch);
             return;
         }
@@ -428,6 +429,7 @@ impl super::Renderer {
             self.transition_bind_group = None;
             self.blit_bind_group = None;
         }
+        self.current_span_source = matches!(frame.format, crate::video::VideoFrameFormat::Rgba);
         self.current_aspect = if self.current_texture.is_some()
             && !matches!(frame.format, crate::video::VideoFrameFormat::Rgba)
         {

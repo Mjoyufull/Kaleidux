@@ -6,26 +6,39 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 
+#[path = "layer_video_stream.rs"]
+mod stream;
+
+pub(in crate::renderer) use stream::Playback;
+
 pub(in crate::renderer) const WIDTH: u32 = 480;
 pub(in crate::renderer) const HEIGHT: u32 = 270;
 pub(super) const FPS: usize = 15;
 const FRAME_BYTES: usize = WIDTH as usize * HEIGHT as usize * 4;
 
 #[derive(Clone)]
-pub(in crate::renderer) struct Clip(Arc<Vec<Vec<u8>>>);
+pub(crate) enum Clip {
+    Cached(Arc<Vec<Vec<u8>>>),
+    Embedded(Arc<stream::Source>),
+}
 
 impl Clip {
-    pub(super) fn bytes(&self) -> usize {
-        self.0.len() * FRAME_BYTES
+    pub(crate) fn bytes(&self) -> usize {
+        match self {
+            Self::Cached(frames) => frames.len() * FRAME_BYTES,
+            Self::Embedded(source) => source.bytes(),
+        }
     }
 
-    pub(in crate::renderer) fn index(&self, seconds: f32) -> usize {
-        (seconds.max(0.0) * FPS as f32) as usize % self.0.len()
+    pub(in crate::renderer) fn play(&self) -> Playback {
+        Playback::new(self.clone())
     }
+}
 
-    pub(in crate::renderer) fn frame(&self, index: usize) -> &[u8] {
-        &self.0[index]
-    }
+pub(crate) fn load_embedded(bytes: &[u8], budget: usize) -> Result<Clip> {
+    Ok(Clip::Embedded(Arc::new(stream::Source::new(
+        bytes, budget,
+    )?)))
 }
 
 struct Decoder(Child);
@@ -49,6 +62,10 @@ pub(super) fn load(path: &Path, vflip: bool, budget: usize) -> Result<Clip> {
         Some("webm" | "mkv") => "matroska",
         _ => anyhow::bail!("Video channel needs an MP4, MOV, WebM or Matroska clip"),
     };
+    decode(path, demuxer, vflip, budget)
+}
+
+fn decode(path: &Path, demuxer: &str, vflip: bool, budget: usize) -> Result<Clip> {
     let limit = (budget / FRAME_BYTES).min(FPS * 12);
     ensure!(
         limit > 0,
@@ -100,7 +117,7 @@ pub(super) fn load(path: &Path, vflip: bool, budget: usize) -> Result<Clip> {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .context("Shadertoy video channels require ffmpeg on PATH")?,
+            .context("Video textures require ffmpeg on PATH")?,
     );
     let mut read = decoder
         .0
@@ -130,5 +147,5 @@ pub(super) fn load(path: &Path, vflip: bool, budget: usize) -> Result<Clip> {
         decoder.0.wait()?.success() && !frames.is_empty(),
         "Cannot decode video channel"
     );
-    Ok(Clip(Arc::new(frames)))
+    Ok(Clip::Cached(Arc::new(frames)))
 }

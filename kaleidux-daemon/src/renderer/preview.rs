@@ -12,6 +12,7 @@ pub(crate) struct FrozenWallpaper {
     image_session: u64,
     video_session: u64,
     tiled_image: bool,
+    span_source: bool,
     shader_wallpaper: Option<(super::layer_pipeline::LayerPipelines, std::time::Duration)>,
 }
 
@@ -53,6 +54,7 @@ impl super::Renderer {
             image_session: self.active_image_session_id,
             video_session: self.active_video_session_id,
             tiled_image: self.tiled_image,
+            span_source: self.current_span_source,
             shader_wallpaper,
         }
     }
@@ -78,6 +80,7 @@ impl super::Renderer {
         self.active_image_session_id = frozen.image_session;
         self.active_video_session_id = frozen.video_session;
         self.tiled_image = frozen.tiled_image;
+        self.current_span_source = frozen.span_source;
         self.prev_tiled_image = frozen.tiled_image;
         let layer_time = self.layer_clock_at(std::time::Instant::now());
         let shader = frozen.shader_wallpaper.map(|(mut stack, elapsed)| {
@@ -117,6 +120,8 @@ impl super::Renderer {
             next_aspect: self.current_aspect,
             params: [[0.0; 4]; 7],
             layout: self.layout_uniform(),
+            prev_crop: [0.0; 4],
+            next_crop: [0.0; 4],
         });
         let group = self.build_blit_bind_group(view.as_ref(), "Preview snapshot source");
         let target = texture.create_view(&Default::default());
@@ -149,6 +154,7 @@ impl super::Renderer {
         self.drop_external_frame(frame);
         self.current_texture = Some(texture);
         self.current_aspect = width as f32 / height as f32;
+        self.current_span_source = false;
         self.tiled_image = false;
     }
 }

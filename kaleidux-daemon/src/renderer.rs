@@ -100,7 +100,7 @@ mod video_loop;
 pub(crate) use reveal_map::RevealMap;
 pub(crate) use transition_asset::{PreparedShader, TransitionAsset};
 
-mod layout;
+pub(crate) mod layout;
 #[path = "renderer/lifecycle.rs"]
 mod lifecycle;
 
@@ -113,6 +113,8 @@ struct TransitionUniforms {
     next_aspect: f32,
     params: [[f32; 4]; 7],
     layout: [f32; 4], // viewport size and previous/current image tiling flags
+    prev_crop: [f32; 4],
+    next_crop: [f32; 4],
 }
 
 #[repr(C)]
@@ -125,6 +127,7 @@ struct YuvUniforms {
     matrix_b: [f32; 4],
     crop_rect: [f32; 4], // x, y, width, height in coded normalized coordinates
     sampling_geometry: [f32; 4], // rotation quarter turns, chroma x/y offset, reserved
+    viewport_uv: [f32; 4],
 }
 
 fn yuv_uniforms_for(
@@ -238,6 +241,7 @@ fn yuv_uniforms_for(
             geometry.crop.height.max(1) as f32 / coded_height,
         ],
         sampling_geometry: [rotation, chroma_x, chroma_y, 0.0],
+        viewport_uv: [0.0, 0.0, 1.0, 1.0],
     }
 }
 
@@ -316,6 +320,9 @@ pub struct Renderer {
     pub(crate) tile: bool,
     tiled_image: bool,
     prev_tiled_image: bool,
+    span_view: Option<layout::SpanView>,
+    current_span_source: bool,
+    prev_span_source: bool,
     pub name: String,
     pub ctx: Arc<WgpuContext>,
     surface: Surface<'static>,
@@ -516,6 +523,9 @@ impl Renderer {
             tile: false,
             tiled_image: false,
             prev_tiled_image: false,
+            span_view: None,
+            current_span_source: false,
+            prev_span_source: false,
             name,
             default_frame_latency: desired_maximum_frame_latency,
             ctx: ctx.clone(),
@@ -656,7 +666,11 @@ impl Renderer {
         geometry: crate::video::VideoGeometry,
     ) {
         let (width, height) = self.content_size();
-        let uniforms = yuv_uniforms_for(color, geometry, width, height);
+        let mut uniforms = yuv_uniforms_for(color, geometry, width, height);
+        if let Some(view) = self.span_view {
+            uniforms.geometry_and_range[0] = view.aspect();
+            uniforms.viewport_uv = view.viewport_uv;
+        }
         if self.last_yuv_uniforms == Some(uniforms) {
             return;
         }

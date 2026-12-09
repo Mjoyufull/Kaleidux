@@ -41,7 +41,13 @@ fn kld_vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
     }
     let velocity = mix(PARTICLE_VELOCITY_MIN, PARTICLE_VELOCITY_MAX, vec2<f32>(seed(id + 19u), seed(id + 23u)));
     let size = mix(PARTICLE_SIZE.x, PARTICLE_SIZE.y, seed(id + 27u));
-    let point = (PARTICLE_ORIGIN + offset + velocity * elapsed + 0.5 * PARTICLE_GRAVITY * elapsed * elapsed
+    var origin = PARTICLE_ORIGIN + offset;
+    if PARTICLE_MASK {
+        var points = PARTICLE_MASK_POINTS;
+        let index = min(PARTICLE_MASK_SIZE - 1u, u32(seed(id + 41u) * f32(PARTICLE_MASK_SIZE)));
+        origin = points[index];
+    }
+    let point = (origin + velocity * elapsed + 0.5 * PARTICLE_GRAVITY * elapsed * elapsed
         + (uv - 0.5) * size) / PARTICLE_CANVAS;
     result.position = vec4<f32>(point.x * 2.0 - 1.0, 1.0 - point.y * 2.0, 0.0, 1.0);
     let life_progress = elapsed / lifetime;

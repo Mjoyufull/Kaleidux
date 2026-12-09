@@ -102,7 +102,7 @@ pub(super) fn load(path: &Path, overrides: properties::Properties) -> Result<Vec
             continue;
         }
         let object = resolve_object(object, &values);
-        match load_object(&mut assets, &object, canvas) {
+        match load_object(&mut assets, &object, objects, &values, canvas) {
             Ok(object_layers) => {
                 if object_layers.is_empty() {
                     unsupported += 1;
@@ -162,6 +162,8 @@ fn resolve_object(object: &Value, values: &properties::Properties) -> Value {
 fn load_object(
     assets: &mut Assets,
     object: &Value,
+    objects: &[Value],
+    properties: &properties::Properties,
     canvas: [f64; 2],
 ) -> Result<Vec<PreparedLayer>> {
     let alpha = number(&object["alpha"]).unwrap_or(1.0).clamp(0.0, 1.0);
@@ -177,7 +179,14 @@ fn load_object(
         } else {
             (None, is_additive(&recipe["blending"]))
         };
-        let mut layers = particles::emitters(preset, &recipe, object, sprite, canvas)?;
+        let mask = match emitter_mask(assets, &recipe, object, objects, properties, canvas) {
+            Ok(mask) => mask,
+            Err(error) => {
+                tracing::debug!("[WORKSHOP] Omitted image emitter mask: {error:#}");
+                Vec::new()
+            }
+        };
+        let mut layers = particles::emitters(preset, &recipe, object, sprite, &mask, canvas)?;
         for layer in &mut layers {
             layer.additive = additive || object_additive(object);
         }
@@ -218,10 +227,80 @@ fn load_object(
     };
     let asset = resolve_sprite(assets, source)?;
     let bytes = assets.read(&asset.texture, MAX_ASSET_BYTES)?;
-    let image = texture::decode(&bytes)
+    let texture = texture::read(&bytes)
         .with_context(|| format!("Unsupported scene texture {:?}", asset.texture))?;
-    Ok(sprite(asset, image, object, canvas, alpha)?
+    let layer = match texture {
+        texture::SceneTexture::Image(image) => sprite(asset, image, object, canvas, alpha)?,
+        texture::SceneTexture::Video {
+            payload,
+            size: [width, height],
+        } => {
+            let clip = crate::renderer::layer_shadertoy::video::load_embedded(
+                &payload,
+                crate::renderer::layer_source::MAX_LAYER_TEXTURE_BYTES,
+            )?;
+            let mut asset = asset;
+            asset
+                .size
+                .get_or_insert([f64::from(width), f64::from(height)]);
+            let mut layer = sprite(asset, image::RgbaImage::new(1, 1), object, canvas, alpha)?;
+            if let Some(layer) = &mut layer {
+                layer.assets[0] = None;
+                layer.video = Some(clip);
+            }
+            layer
+        }
+    };
+    Ok(layer.into_iter().collect())
+}
+
+fn emitter_mask(
+    assets: &mut Assets,
+    recipe: &Value,
+    object: &Value,
+    objects: &[Value],
+    values: &properties::Properties,
+    [width, height]: [f64; 2],
+) -> Result<Vec<[f64; 2]>> {
+    if !recipe["emitter"].as_array().is_some_and(|emitters| {
+        emitters
+            .iter()
+            .any(|emitter| emitter["name"] == "layerimage")
+    }) {
+        return Ok(Vec::new());
+    }
+    let id = object["dependencies"]
+        .as_array()
+        .and_then(|dependencies| {
+            dependencies
+                .iter()
+                .find(|dependency| dependency["type"] == "emitterimage")
+        })
+        .and_then(|dependency| number(&dependency["id"]))
+        .context("Image emitter has no mask dependency")?;
+    let mask = objects
+        .iter()
+        .find(|object| number(&object["id"]) == Some(id))
+        .context("Image emitter mask layer is missing")?;
+    let mask = resolve_object(mask, values);
+    let image = field(&mask["image"])
+        .as_str()
+        .context("Image emitter mask needs a texture")?;
+    let asset = resolve_sprite(assets, image)?;
+    let bitmap = texture::decode(&assets.read(&asset.texture, MAX_ASSET_BYTES)?)?;
+    let [x, y] = vector(&mask["origin"]).unwrap_or([width * 0.5, height * 0.5]);
+    let [w, h] = vector(&mask["size"])
+        .or(asset.size)
+        .unwrap_or([f64::from(bitmap.width()), f64::from(bitmap.height())]);
+    let [sx, sy] = vector(&mask["scale"]).unwrap_or([1.0, 1.0]);
+    let angle = vector::<3>(&mask["angles"]).map_or(0.0, |angles| angles[2]);
+    let (sin, cos) = (-angle.to_radians()).sin_cos();
+    Ok(particles::mask_samples(&bitmap)
         .into_iter()
+        .map(|[u, v]| {
+            let (dx, dy) = ((u - 0.5) * w * sx, (v - 0.5) * h * sy);
+            [x + cos * dx - sin * dy, height - y + sin * dx + cos * dy]
+        })
         .collect())
 }
 

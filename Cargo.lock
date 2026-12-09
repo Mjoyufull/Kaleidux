@@ -1860,6 +1860,7 @@ dependencies = [
  "libmpv2-sys",
  "librashader-common",
  "librashader-pack",
+ "librashader-preprocess",
  "librashader-presets",
  "librashader-runtime",
  "librashader-runtime-wgpu",

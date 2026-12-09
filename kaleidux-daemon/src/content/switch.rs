@@ -291,10 +291,13 @@ pub(crate) fn switch_wallpaper_content(
             r.switch_content();
             r.set_transition_asset(transition_asset);
             let (output_width, output_height) = r.content_size();
-            let tile_image = r.tile;
+            let tile_image = r.tile && r.span_canvas_size().is_none();
             let (target_width, target_height) = shared_image_target
                 .filter(|(width, height)| *width >= output_width && *height >= output_height)
                 .unwrap_or((output_width, output_height));
+            let (target_width, target_height) = r
+                .span_canvas_size()
+                .unwrap_or((target_width, target_height));
 
             let name_clone = name.clone();
             let path_clone = path.to_path_buf();

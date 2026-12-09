@@ -1,7 +1,7 @@
 //! Loads Shadertoy exports with local texture channels and Buffer A–D.
 
 #[path = "layer_shadertoy_video.rs"]
-pub(super) mod video;
+pub(crate) mod video;
 use super::layer_source::{MAX_LAYER_TEXTURE_BYTES, PreparedLayer, read_bounded};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
@@ -340,6 +340,7 @@ fn parse(source: &str, root: &Path) -> Result<PreparedToy> {
                 source,
                 fragment_only: true,
                 assets: [None, None, None, None],
+                video: None,
                 rectangle: None,
                 particle_count: 0,
                 additive: false,

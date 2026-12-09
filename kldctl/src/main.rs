@@ -351,6 +351,12 @@ enum Commands {
 enum PlayerSubcommand {
     /// Show playback and track details as JSON (the default)
     Status,
+    /// List MPRIS players that are currently available
+    List,
+    /// Prefer one player, or select automatically when omitted
+    Focus {
+        name: Option<String>,
+    },
     Play,
     Pause,
     PlayPause,
@@ -675,6 +681,8 @@ async fn run() -> anyhow::Result<()> {
             player,
             action: match action.unwrap_or(PlayerSubcommand::Status) {
                 PlayerSubcommand::Status => MediaPlayerAction::Status,
+                PlayerSubcommand::List => MediaPlayerAction::List,
+                PlayerSubcommand::Focus { name } => MediaPlayerAction::Focus { name },
                 PlayerSubcommand::Play => MediaPlayerAction::Play,
                 PlayerSubcommand::Pause => MediaPlayerAction::Pause,
                 PlayerSubcommand::PlayPause => MediaPlayerAction::PlayPause,
@@ -754,6 +762,9 @@ async fn run() -> anyhow::Result<()> {
                         }
                         Response::MediaPlayer(status) => {
                             println!("{}", serde_json::to_string_pretty(&status)?);
+                        }
+                        Response::MediaPlayers(names) => {
+                            println!("{}", serde_json::to_string_pretty(&names)?);
                         }
                         Response::FramePng(_) => anyhow::bail!("Unexpected PNG response"),
                         Response::Layers(layers) => {

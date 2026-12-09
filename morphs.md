@@ -231,11 +231,12 @@ more than 512 MiB of render targets at the active output size fall back
 to the unfiltered image. The full and Wayland builds include the
 `retroarch-shaders` feature.
 
-Use `kldctl shader /path/to/preset.glslp` for same-size Libretro GLSL
-passes. The fragment ABI includes `Texture`, `TextureSize`, `InputSize`,
-`OutputSize`, `FrameCount` and a single UV varying. Presets with custom
-vertex math, LUTs, feedback, scaling or parameter overrides
-need a port. If you use the diagnostic native mpv GL overlay, enable your
+Use `./target/release/kldctl shader /path/to/preset.glslp` for RetroArch
+GLSL presets. The `retroarch-shaders` feature handles combined `VERTEX` and
+`FRAGMENT` shaders, custom vertex math, pass scaling, `feedback_pass`, and
+declared float parameters. Use `--fps 60` for animated presets on a still
+wallpaper. Keep referenced files with the preset. If you use the diagnostic
+native mpv GL overlay, enable your
 layers before setting the video so it starts with composed GL. The glass
 heart has its own Wayland surface and also works with the native overlay.
 
@@ -317,26 +318,33 @@ values are sampled on MPRIS changes. Album art is resized to fit within
 
 The glass player has floating text, fitted cover art, and glass transport
 controls. Track details, controls, and lyrics animate independently. Use
-`--style retro` for the original layout. The glass lyrics have three views.
+`--style retro` for the original layout.
 
 - `--lyrics-mode scroll` shows the active line and nearby lines with a left
   alignment and an eased upward motion. This is the default.
 - `--lyrics-mode focus` shows one centered line.
 - `--lyrics-mode stack` centers the previous, current, and next lines.
+- `--lyrics-mode caption` shows the active line without a backdrop.
 
 Click a visible lyric in the glass player to seek. Use
 `--lyrics-mode off` to hide lyrics. Text uses the font set in GTK 4 or GTK 3 settings.
 `--font` and `--lyrics-font` override it. Use `--group`, `--rect`,
-`--colour`, `--dim` and `--art` to customize the player.
+`--colour`, `--dim` and `--art` to customize the player. For a separate
+lyrics overlay, combine `--no-card` with `--lyrics-rect x,y,width,height`.
 
 ```sh
 ./target/release/kldctl player
+./target/release/kldctl player list
+./target/release/kldctl player focus firefox
+./target/release/kldctl player focus
 ./target/release/kldctl player-watch
 ./target/release/kldctl player play-pause
 ./target/release/kldctl player seek -10
 python3 examples/player-morph.py --fetch-lyrics --lyrics-mode scroll
 python3 examples/player-morph.py --fetch-lyrics --lyrics-mode focus --lyrics-font 'Sans 24'
 python3 examples/player-morph.py --fetch-lyrics --lyrics-mode stack
+python3 examples/player-morph.py --no-card --lyrics-mode caption --fetch-lyrics \
+    --lyrics-rect 0.15,0.85,0.70,0.10
 python3 examples/player-morph.py --style retro
 ```
 
@@ -350,10 +358,37 @@ under `$XDG_CACHE_HOME/kaleidux/lyrics` or `~/.cache/kaleidux/lyrics`. Use
 
 `kldctl player` prints JSON with track info, position, duration, artwork
 references and supported controls, or `null` when no player matches. It
-prefers playing players, then paused players. Use `--player` to choose
-one. The example preserves local artwork and timed lyrics through metadata
+prefers playing players, then paused players. Use `player focus NAME` to set
+the default for the running daemon and `player focus` to return to automatic
+selection. An explicit `--player NAME` overrides focus for that request.
+The example preserves local artwork and timed lyrics through metadata
 gaps on the same track. Desktop mpv appears when it exports
 an MPRIS service through a plugin. [mpv-mpris](https://github.com/hoyon/mpv-mpris)
+
+### Configured morphs
+
+Run `python3 examples/desktop-morphs.py` after starting the daemon. Add
+`[[global.morphs]]` for each widget recipe. Widget recipe paths are relative
+to the config file unless absolute. Enable `[global.player]` and
+`[global.weather]` separately. Restart the helper after editing its settings.
+
+```toml
+[global.player]
+enable = true
+visibility = "playing"
+linger = 3
+style = "glass"
+lyrics-mode = "caption"
+fetch-lyrics = true
+
+[global.weather]
+enable = true
+location = [51.5, -0.12]
+
+[global.weather.mappings]
+rain = ["rain|intensity=0.8"]
+clear = []
+```
 
 `player-watch` writes the initial player and emits an updated snapshot after
 a bus owner change, player property change or seek. Add `--player NAME` to

@@ -95,6 +95,8 @@ impl Renderer {
                 next_aspect: 1.0,
                 params: [[0.0; 4]; 7],
                 layout: [0.0; 4],
+                prev_crop: [0.0; 4],
+                next_crop: [0.0; 4],
             };
             let group = self.capture_blit_group(&view, &uniform);
             draw_capture(

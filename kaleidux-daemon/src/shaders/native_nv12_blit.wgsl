@@ -11,6 +11,7 @@ struct YuvUniforms {
     matrix_b: vec4<f32>,
     crop_rect: vec4<f32>,
     sampling_geometry: vec4<f32>,
+    viewport_uv: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> uniforms: YuvUniforms;
@@ -136,7 +137,7 @@ fn tonemap_hdr_to_sdr(rgb: vec3<f32>, transfer: f32, mastering_peak: f32, sdr_wh
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let uv = source_coordinate(cover(in.uv, uniforms.geometry_and_range.x, uniforms.geometry_and_range.y));
+    let uv = source_coordinate(cover(uniforms.viewport_uv.xy + in.uv * uniforms.viewport_uv.zw, uniforms.geometry_and_range.x, uniforms.geometry_and_range.y));
     let chroma_uv = uv - uniforms.sampling_geometry.yz;
     let y_raw = textureSample(t_y, samp, uv).r;
     let uv_raw = textureSample(t_uv, samp, chroma_uv);

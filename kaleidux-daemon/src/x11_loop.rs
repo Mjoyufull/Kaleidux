@@ -5,9 +5,11 @@
 
 use crate::background::{self, BackgroundWorkKind};
 use crate::content::sessions::{set_pending_video_session, stop_video_player_in_background};
+use crate::hyprland_power::HyprlandPowerMonitor;
 use crate::main_loop::MainLoopContext;
 use crate::orchestration;
 use crate::renderer;
+use crate::x11::occlusion::Fullscreen;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -33,6 +35,43 @@ const HOTPLUG_RENDERER_TIMEOUT: Duration = Duration::from_secs(5);
 const HOTPLUG_RENDERER_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const RETIRING_RENDERER_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
+fn sync_output_suspension(
+    ctx: &mut MainLoopContext,
+    suspended_since: &mut HashMap<String, Instant>,
+    now: Instant,
+    power: &HyprlandPowerMonitor,
+    fullscreen: Option<&Fullscreen>,
+    geometries: &HashMap<String, (i16, i16, u16, u16)>,
+) {
+    if fullscreen.is_none() && !power.enabled() && suspended_since.is_empty() {
+        return;
+    }
+    suspended_since.retain(|name, _| ctx.renderers.contains_key(name));
+    let mut off = Vec::new();
+    let mut on = Vec::new();
+    for (name, renderer) in &ctx.renderers {
+        let occluded = renderer.pause_on_fullscreen
+            && fullscreen
+                .zip(geometries.get(name))
+                .is_some_and(|(state, geometry)| state.covers(*geometry));
+        if occluded || !power.is_powered(name) {
+            if !suspended_since.contains_key(name) {
+                suspended_since.insert(name.clone(), now);
+                off.push(name.clone());
+            }
+        } else if let Some(since) = suspended_since.remove(name) {
+            on.push((name.clone(), now.saturating_duration_since(since)));
+        }
+    }
+    if !off.is_empty() || !on.is_empty() {
+        debug!("[X11] Suspended outputs {off:?}, resumed outputs {on:?}");
+        crate::hyprland_power::apply_update(
+            ctx,
+            crate::hyprland_power::PowerUpdate::outputs(off, on),
+        );
+    }
+}
+
 pub async fn run(
     config: orchestration::Config,
     log_level: Option<u8>,
@@ -55,8 +94,10 @@ pub async fn run(
     let mut pending_renderer_adds: HashMap<String, PendingX11RendererAdd> = HashMap::new();
     let mut renderer_retries = crate::renderer_retry::RendererRetryBackoff::default();
     let mut next_present_summary = Instant::now() + Duration::from_secs(10);
-    let mut power_monitor =
-        crate::hyprland_power::HyprlandPowerMonitor::from_environment(Instant::now());
+    let mut power_monitor = HyprlandPowerMonitor::from_environment(Instant::now());
+    let mut fullscreen: Option<Fullscreen> = None;
+    let mut fullscreen_enabled = false;
+    let mut suspended_since = HashMap::new();
 
     let mut surface_infos = Vec::new();
     for (name, x, y, width, height) in monitors {
@@ -193,6 +234,8 @@ pub async fn run(
 
     // ─── Initial load ───────────────────────────────────────────────────
 
+    let mut span_enabled = ctx.monitor_manager.spans_outputs();
+    sync_wallpaper_span(&mut ctx, &monitor_geometries, span_enabled);
     ctx.initial_load();
 
     // ─── Main Loop ──────────────────────────────────────────────────────
@@ -217,7 +260,7 @@ pub async fn run(
 
         let output_names: Vec<String> = ctx.renderers.keys().cloned().collect();
         if let Some(update) = power_monitor.retain_outputs(&output_names, loop_start) {
-            crate::hyprland_power::apply_update(&mut ctx, update);
+            crate::hyprland_power::apply_update(&mut ctx, update.transition_only());
         }
         let has_active_video = ctx
             .renderers
@@ -228,10 +271,19 @@ pub async fn run(
             .poll_if_due(&output_names, has_active_video, loop_start)
             .await
         {
-            crate::hyprland_power::apply_update(&mut ctx, update);
+            crate::hyprland_power::apply_update(&mut ctx, update.transition_only());
+            sync_output_suspension(
+                &mut ctx,
+                &mut suspended_since,
+                loop_start,
+                &power_monitor,
+                fullscreen.as_ref(),
+                &monitor_geometries,
+            );
         }
         let any_active = ctx.renderers.iter().any(|(name, renderer)| {
-            power_monitor.is_powered(name) && (renderer.transition_active || renderer.needs_redraw)
+            !suspended_since.contains_key(name)
+                && (renderer.transition_active || renderer.needs_redraw)
         });
 
         // Idle — block until any event source is ready
@@ -305,6 +357,9 @@ pub async fn run(
             match backend.conn.poll_for_event() {
                 Ok(Some(event)) => {
                     x11_event_batch = x11_event_batch.saturating_add(1);
+                    if let Some(state) = &mut fullscreen {
+                        state.observe(&backend, &event);
+                    }
                     use x11rb::protocol::Event;
                     match event {
                         Event::ButtonPress(_)
@@ -383,6 +438,8 @@ pub async fn run(
             }
         }
         present_telemetry.record_event_batch(x11_event_batch);
+        let topology_changed = backend.monitors_dirty.load(Ordering::Acquire);
+        let pending_outputs = pending_renderer_adds.len();
 
         if backend.monitors_dirty.load(Ordering::Acquire)
             && randr_reconcile_deadline.is_none_or(|deadline| Instant::now() >= deadline)
@@ -428,11 +485,46 @@ pub async fn run(
             randr_reconcile_deadline = Some(loop_start + Duration::from_millis(100));
         }
 
+        let span = ctx.monitor_manager.spans_outputs();
+        if span != span_enabled
+            || (span && (topology_changed || pending_outputs != pending_renderer_adds.len()))
+        {
+            span_enabled = span;
+            sync_wallpaper_span(&mut ctx, &monitor_geometries, span);
+        }
         // ─── Shared logic ───────────────────────────────────────────────
 
         ctx.process_script_tick();
         ctx.process_scheduled(loop_start);
         ctx.drain_commands(cmd_buf, loop_start).await;
+        let enabled = ctx
+            .renderers
+            .values()
+            .any(|renderer| renderer.pause_on_fullscreen);
+        if fullscreen_enabled != enabled {
+            fullscreen_enabled = enabled;
+            if enabled {
+                match Fullscreen::new(&backend) {
+                    Ok(state) => fullscreen = Some(state),
+                    Err(error) => {
+                        tracing::warn!("[X11-OCCLUSION] Cannot watch fullscreen clients: {error}")
+                    }
+                }
+            } else if let Some(state) = fullscreen.take() {
+                state.unsubscribe(&backend);
+            }
+        }
+        if let Some(state) = &mut fullscreen {
+            state.refresh(&backend);
+        }
+        sync_output_suspension(
+            &mut ctx,
+            &mut suspended_since,
+            loop_start,
+            &power_monitor,
+            fullscreen.as_ref(),
+            &monitor_geometries,
+        );
         ctx.sync_layer_rules();
         ctx.sync_love_buttons(true, loop_start);
         ctx.sync_desktop_audio();
@@ -447,7 +539,7 @@ pub async fn run(
         let (latest_frames, _frames_received, _frames_discarded) =
             ctx.drain_frames(any_active || frame_ready, false);
         for (src, frame) in latest_frames {
-            if !power_monitor.is_powered(src.as_ref()) {
+            if suspended_since.contains_key(src.as_ref()) {
                 drop(frame);
                 continue;
             }
@@ -503,7 +595,7 @@ pub async fn run(
         // ─── Image handling (X11: immediate render) ─────────────────────
 
         ctx.drain_images(image_buf, loop_start, |r, _name, ls| {
-            if !power_monitor.is_powered(&r.name) {
+            if suspended_since.contains_key(&r.name) {
                 return;
             }
             if r.render(renderer::BackendContext::X11, ls).is_ok() {
@@ -514,7 +606,7 @@ pub async fn run(
         // ─── Player results ─────────────────────────────────────────────
 
         ctx.drain_players(player_buf, loop_start, |r, _name, ls| {
-            if !power_monitor.is_powered(&r.name) {
+            if suspended_since.contains_key(&r.name) {
                 return;
             }
             if r.render(renderer::BackendContext::X11, ls).is_ok() {
@@ -529,7 +621,7 @@ pub async fn run(
 
         let mut startup_presented = Vec::new();
         ctx.release_startup_present_barrier(loop_start, |r, name, ls| {
-            if !power_monitor.is_powered(name) {
+            if suspended_since.contains_key(name) {
                 return false;
             }
             let previous_present = r.last_present_time;
@@ -570,7 +662,7 @@ pub async fn run(
             .unwrap_or_default();
         let mut presented_outputs = Vec::new();
         for (name, r) in ctx.renderers.iter_mut() {
-            if !power_monitor.is_powered(name) {
+            if suspended_since.contains_key(name) {
                 continue;
             }
             let barrier_blocks = blocked_outputs.contains(name);
@@ -955,5 +1047,34 @@ fn refresh_x11_mpv_composed_target(
         }
     } else {
         error!("[VIDEO] {name}: XCB connection is unavailable for composed libmpv GL/WGPU");
+    }
+}
+
+fn sync_wallpaper_span(
+    ctx: &mut MainLoopContext,
+    monitors: &HashMap<String, (i16, i16, u16, u16)>,
+    enabled: bool,
+) {
+    let outputs: Vec<_> = if enabled {
+        monitors
+            .iter()
+            .map(|(name, &(x, y, width, height))| {
+                (
+                    name.clone(),
+                    (
+                        i32::from(x),
+                        i32::from(y),
+                        u32::from(width),
+                        u32::from(height),
+                    ),
+                )
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let views: HashMap<_, _> = renderer::layout::span_views(&outputs).collect();
+    for (name, renderer) in &mut ctx.renderers {
+        renderer.set_span_view(views.get(name.as_str()).copied());
     }
 }

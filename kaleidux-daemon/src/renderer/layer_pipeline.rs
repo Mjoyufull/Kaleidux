@@ -41,6 +41,7 @@ pub(crate) struct LayerPipelines {
     sampler: Option<wgpu::Sampler>,
     depth: Option<wgpu::TextureView>,
     pub(super) morph_bindings: Vec<wgpu::BindGroup>,
+    videos: Vec<super::layer_feedback::VideoTexture>,
     pub(super) rectangles: Vec<Option<[f32; 4]>>,
     pub(super) particle_counts: Vec<u32>,
     pub(super) actions: Vec<[Option<String>; 4]>,
@@ -88,7 +89,7 @@ impl LayerPipelines {
         let has_bitmap = prepared
             .shaders
             .iter()
-            .any(|layer| layer.assets[0].is_some());
+            .any(|layer| layer.assets[0].is_some() || layer.video.is_some());
         let (layout, uniform, sampler) = resources(ctx, filter, has_bitmap, fragment_channels);
         let depth = filter.then(|| {
             let source = prepared
@@ -129,6 +130,7 @@ impl LayerPipelines {
                 )
             })
             .collect();
+        let mut videos = Vec::new();
         let morph_bindings = if filter {
             Vec::new()
         } else {
@@ -141,7 +143,7 @@ impl LayerPipelines {
                 .map(|layer| {
                     let mut entries = vec![uniform_entry(&uniform)];
                     let channels = if fragment_channels { 4 } else { 1 };
-                    let views: Vec<_> = if sampler.is_some() {
+                    let mut views: Vec<_> = if sampler.is_some() {
                         layer.assets[..channels]
                             .iter()
                             .map(|asset| {
@@ -153,6 +155,12 @@ impl LayerPipelines {
                     } else {
                         Vec::new()
                     };
+                    if let Some(clip) = &layer.video {
+                        let (view, video) =
+                            super::layer_feedback::VideoTexture::create(ctx, clip, FILTER_FORMAT);
+                        views[0] = Some(view);
+                        videos.push(video);
+                    }
                     if let (Some(sampler), Some(empty)) = (&sampler, &empty) {
                         entries.push(wgpu::BindGroupEntry {
                             binding: 2,
@@ -217,6 +225,7 @@ impl LayerPipelines {
             sampler,
             depth,
             morph_bindings,
+            videos,
             particle_counts: prepared
                 .shaders
                 .iter()
@@ -280,6 +289,7 @@ impl LayerPipelines {
                 source: assemble(LayerStage::Morph, HEART),
                 fragment_only: false,
                 assets: [None, None, None, None],
+                video: None,
                 rectangle: None,
                 particle_count: 0,
                 additive: false,
@@ -324,6 +334,9 @@ impl LayerPipelines {
     }
 
     pub(super) fn write_frame(&mut self, ctx: &WgpuContext, mut frame: LayerFrame) {
+        for video in &mut self.videos {
+            video.update(ctx, frame.seconds);
+        }
         if self.fps != 0 {
             let delta = self
                 .last_frame

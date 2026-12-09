@@ -78,6 +78,7 @@ impl super::Renderer {
 
         self.current_texture = Some(texture);
         self.current_aspect = width as f32 / height as f32;
+        self.current_span_source = true;
         self.current_texture_size = Some((width, height));
         self.last_video_source_size = None;
         self.last_video_presentation_size = None;

@@ -29,10 +29,9 @@ struct ChannelTexture {
     video: Option<VideoTexture>,
 }
 
-struct VideoTexture {
-    clip: video::Clip,
+pub(super) struct VideoTexture {
+    playback: video::Playback,
     texture: wgpu::Texture,
-    uploaded: Option<usize>,
 }
 
 impl VideoTexture {
@@ -42,13 +41,13 @@ impl VideoTexture {
         depth_or_array_layers: 1,
     };
 
-    fn create(
+    pub(super) fn create(
         ctx: &WgpuContext,
         clip: &video::Clip,
         format: wgpu::TextureFormat,
-    ) -> ChannelTexture {
+    ) -> (wgpu::TextureView, Self) {
         let texture = ctx.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Shadertoy video channel"),
+            label: Some("Layer video texture"),
             size: Self::SIZE,
             mip_level_count: 1,
             sample_count: 1,
@@ -57,37 +56,33 @@ impl VideoTexture {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        ChannelTexture {
-            view: texture.create_view(&Default::default()),
-            video: Some(Self {
-                clip: clip.clone(),
+        (
+            texture.create_view(&Default::default()),
+            Self {
+                playback: clip.play(),
                 texture,
-                uploaded: None,
-            }),
-        }
+            },
+        )
     }
 
-    fn update(&mut self, ctx: &WgpuContext, seconds: f32) {
-        let index = self.clip.index(seconds);
-        if self.uploaded == Some(index) {
-            return;
-        }
-        ctx.write_texture(
-            wgpu::ImageCopyTexture {
-                texture: &self.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            self.clip.frame(index),
-            wgpu::ImageDataLayout {
-                offset: 0,
-                bytes_per_row: Some(video::WIDTH * 4),
-                rows_per_image: Some(video::HEIGHT),
-            },
-            Self::SIZE,
-        );
-        self.uploaded = Some(index);
+    pub(super) fn update(&mut self, ctx: &WgpuContext, seconds: f32) {
+        self.playback.with_frame(seconds, |pixels| {
+            ctx.write_texture(
+                wgpu::ImageCopyTexture {
+                    texture: &self.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                pixels,
+                wgpu::ImageDataLayout {
+                    offset: 0,
+                    bytes_per_row: Some(video::WIDTH * 4),
+                    rows_per_image: Some(video::HEIGHT),
+                },
+                Self::SIZE,
+            );
+        });
     }
 }
 
@@ -230,7 +225,11 @@ impl Feedback {
                     wgpu::TextureFormat::Rgba8Unorm
                 };
                 if let Some(clip) = &texture.video {
-                    return VideoTexture::create(ctx, clip, format);
+                    let (view, video) = VideoTexture::create(ctx, clip, format);
+                    return ChannelTexture {
+                        view,
+                        video: Some(video),
+                    };
                 }
                 let view = if texture.faces.len() == 6 {
                     cube_view(ctx, &texture.faces, format)

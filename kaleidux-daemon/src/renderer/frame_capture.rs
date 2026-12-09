@@ -105,6 +105,8 @@ impl Renderer {
             next_aspect: self.current_aspect,
             params: [[0.0; 4]; 7],
             layout: self.layout_uniform(),
+            prev_crop: [0.0; 4],
+            next_crop: [0.0; 4],
         };
         let group = self.capture_blit_group(view, &uniforms);
         Ok((self.ctx.get_blit_pipeline(FORMAT), Arc::new(group)))

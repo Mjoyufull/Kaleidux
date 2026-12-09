@@ -187,6 +187,8 @@ impl super::Renderer {
                 next_aspect: self.current_aspect,
                 params: bytemuck::cast(raw_params),
                 layout: self.layout_uniform(),
+                prev_crop: self.span_crop(false),
+                next_crop: self.span_crop(true),
             };
             self.write_uniforms_if_changed(uniforms);
 

@@ -7,6 +7,8 @@ struct Uniforms {
     to_aspect: f32,
     params: array<vec4<f32>, 7>,
     placement: vec4<f32>,
+    prev_crop: vec4<f32>,
+    next_crop: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var previous: texture_2d<f32>;
@@ -14,7 +16,8 @@ struct Uniforms {
 @group(0) @binding(3) var linear: sampler;
 @group(1) @binding(0) var reveal_map: texture_2d<f32>;
 
-fn content_uv(uv: vec2<f32>, aspect: f32, tiled: f32, extent: vec2<u32>) -> vec2<f32> {
+fn content_uv(uv: vec2<f32>, aspect: f32, tiled: f32, extent: vec2<u32>, crop: vec4<f32>) -> vec2<f32> {
+    if crop.z > 0.0 { return crop.xy + uv * crop.zw; }
     if tiled > 0.5 {
         return fract(uv * uniforms.placement.xy / vec2<f32>(extent));
     }
@@ -24,10 +27,10 @@ fn content_uv(uv: vec2<f32>, aspect: f32, tiled: f32, extent: vec2<u32>) -> vec2
 
 @fragment
 fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
-    let from_uv = content_uv(uv, uniforms.from_aspect, uniforms.placement.z, textureDimensions(previous));
-    let to_uv = content_uv(uv, uniforms.to_aspect, uniforms.placement.w, textureDimensions(incoming));
+    let from_uv = content_uv(uv, uniforms.from_aspect, uniforms.placement.z, textureDimensions(previous), uniforms.prev_crop);
+    let to_uv = content_uv(uv, uniforms.to_aspect, uniforms.placement.w, textureDimensions(incoming), uniforms.next_crop);
     let map_size = vec2<f32>(textureDimensions(reveal_map));
-    let map_uv = content_uv(uv, map_size.x / map_size.y, uniforms.placement.w, textureDimensions(incoming));
+    let map_uv = content_uv(uv, map_size.x / map_size.y, uniforms.placement.w, textureDimensions(incoming), uniforms.next_crop);
     let field = textureSample(reveal_map, linear, map_uv);
     let from_color = textureSample(previous, linear, from_uv);
     let to_color = textureSample(incoming, linear, to_uv);

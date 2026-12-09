@@ -115,6 +115,8 @@ impl super::Renderer {
                 next_aspect: self.current_aspect,
                 params: [[0.0; 4]; 7],
                 layout: self.layout_uniform(),
+                prev_crop: self.span_crop(false),
+                next_crop: self.span_crop(true),
             };
             self.write_uniforms_if_changed(uniforms);
         }

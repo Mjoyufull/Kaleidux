@@ -5,6 +5,7 @@ use crate::renderer::layer_source::{PreparedLayer, prepare_particle_layer};
 use anyhow::{Context, Result, ensure};
 use image::RgbaImage;
 use serde_json::Value;
+use std::fmt::Write as _;
 
 fn entry<'a>(preset: &'a Value, section: &str, name: &str) -> &'a Value {
     preset[section]
@@ -28,6 +29,7 @@ pub(super) fn emitters(
     preset: &Value,
     object: &Value,
     bitmap: Option<RgbaImage>,
+    mask: &[[f64; 2]],
     canvas: [f64; 2],
 ) -> Result<Vec<PreparedLayer>> {
     let emitters = preset["emitter"]
@@ -36,7 +38,8 @@ pub(super) fn emitters(
     let mut sources = emitters
         .iter()
         .filter(|source| {
-            matches!(source["name"].as_str(), Some("sphererandom" | "boxrandom"))
+            (matches!(source["name"].as_str(), Some("sphererandom" | "boxrandom"))
+                || (source["name"] == "layerimage" && !mask.is_empty()))
                 && number(&source["rate"]).unwrap_or(8.0) > 0.0
         })
         .take(4)
@@ -49,7 +52,14 @@ pub(super) fn emitters(
         } else {
             bitmap.clone()
         };
-        layers.push(emitter(name, preset, source, object, texture, canvas)?);
+        let samples = if source["name"] == "layerimage" {
+            mask
+        } else {
+            &[]
+        };
+        layers.push(emitter(
+            name, preset, source, object, texture, samples, canvas,
+        )?);
     }
     ensure!(
         !layers.is_empty(),
@@ -58,12 +68,31 @@ pub(super) fn emitters(
     Ok(layers)
 }
 
+pub(super) fn mask_samples(bitmap: &RgbaImage) -> Vec<[f64; 2]> {
+    let (width, height) = bitmap.dimensions();
+    let stride = width.max(height).div_ceil(64).max(1);
+    let mut points = Vec::new();
+    for y in (0..height).step_by(stride as usize) {
+        for x in (0..width).step_by(stride as usize) {
+            if bitmap.get_pixel(x, y).0[3] >= 32 {
+                points.push([
+                    (f64::from(x) + 0.5) / f64::from(width),
+                    (f64::from(y) + 0.5) / f64::from(height),
+                ]);
+            }
+        }
+    }
+    let stride = points.len().div_ceil(256).max(1);
+    points.into_iter().step_by(stride).collect()
+}
+
 fn emitter(
     name: &str,
     preset: &Value,
     source: &Value,
     object: &Value,
     bitmap: Option<RgbaImage>,
+    mask: &[[f64; 2]],
     [width, height]: [f64; 2],
 ) -> Result<PreparedLayer> {
     let rate = number(&source["rate"]).unwrap_or(8.0).clamp(0.0, 256.0);
@@ -110,6 +139,15 @@ fn emitter(
     let textured = bitmap.is_some();
     let texture = bitmap.unwrap_or_else(|| RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])));
     let shader = include_str!("../shaders/layers/scene-particles.wgsl");
+    let mut spawn_points = String::new();
+    for [x, y] in mask {
+        write!(spawn_points, "vec2<f32>({x:.6}, {y:.6}),")?;
+    }
+    if mask.is_empty() {
+        spawn_points.push_str("vec2<f32>(0.0, 0.0)");
+    }
+    let mask_size = mask.len().max(1);
+    let has_mask = !mask.is_empty();
     let body = format!(
         "const PARTICLE_CANVAS: vec2<f32> = vec2<f32>({width:.6}, {height:.6});\n\
          const PARTICLE_ORIGIN: vec2<f32> = vec2<f32>({:.6}, {:.6});\n\
@@ -121,6 +159,9 @@ fn emitter(
          const PARTICLE_BOX: bool = {box_emitter};\n\
          const PARTICLE_BOX_MIN: vec2<f32> = vec2<f32>({box_x0:.6}, {box_y0:.6});\n\
          const PARTICLE_BOX_MAX: vec2<f32> = vec2<f32>({box_x1:.6}, {box_y1:.6});\n\
+         const PARTICLE_MASK: bool = {has_mask};\n\
+         const PARTICLE_MASK_SIZE: u32 = {mask_size}u;\n\
+         const PARTICLE_MASK_POINTS = array<vec2<f32>, {mask_size}>({spawn_points});\n\
          const PARTICLE_VELOCITY_MIN: vec2<f32> = vec2<f32>({vx0:.6}, {:.6});\n\
          const PARTICLE_VELOCITY_MAX: vec2<f32> = vec2<f32>({vx1:.6}, {:.6});\n\
          const PARTICLE_GRAVITY: vec2<f32> = vec2<f32>({gx:.6}, {:.6});\n\
@@ -133,4 +174,15 @@ fn emitter(
         -gy
     );
     prepare_particle_layer(name.to_owned(), texture, &body, count)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn image_emitters_sample_only_opaque_parts_of_the_mask() {
+        let mut mask = image::RgbaImage::new(16, 16);
+        mask.put_pixel(7, 4, image::Rgba([255; 4]));
+        mask.put_pixel(0, 0, image::Rgba([255, 255, 255, 1]));
+        assert_eq!(super::mask_samples(&mask), vec![[7.5 / 16.0, 4.5 / 16.0]]);
+    }
 }

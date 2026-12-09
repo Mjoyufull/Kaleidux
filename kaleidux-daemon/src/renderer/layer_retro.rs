@@ -1,4 +1,4 @@
-//! Runs local RetroArch Slang presets through librashader on the renderer's device.
+//! Runs local RetroArch shader presets through librashader on the renderer's device.
 
 use super::WgpuContext;
 use super::layer_pipeline::FILTER_FORMAT;
@@ -7,13 +7,16 @@ use super::layer_source::{
 };
 use anyhow::{Context, Result, ensure};
 use kaleidux_common::LayerStage;
-use librashader_common::{Size, Viewport};
+use librashader_common::{FilterMode, Size, Viewport, WrapMode};
 use librashader_pack::{LoadableResource, PassResource, ShaderPresetPack, TextureResource};
 use librashader_presets::{PassMeta, ShaderFeatures, ShaderPreset};
 use librashader_runtime::scaling::ViewportSize;
 use librashader_runtime_wgpu::{FilterChainWgpu, WgpuOutputView};
 use std::path::Path;
 use std::sync::Arc;
+
+#[path = "layer_retro_glsl.rs"]
+mod glsl;
 
 const SHADER_BYTES: usize = 512 * 1024;
 const PASS_LIMIT: usize = 32;
@@ -41,23 +44,39 @@ struct PassBudget {
 }
 
 pub(super) fn prepare(path: &Path, fps: u16) -> Result<PreparedLayers> {
-    read_bounded(path, SHADER_BYTES).context("Read Slang preset")?;
+    let legacy = path
+        .extension()
+        .is_some_and(|extension| extension == "glslp");
+    read_bounded(path, SHADER_BYTES).context("Read RetroArch preset")?;
     let preset =
-        ShaderPreset::try_parse(path, ShaderFeatures::empty()).context("Read Slang preset")?;
+        ShaderPreset::try_parse(path, ShaderFeatures::empty()).context("Read RetroArch preset")?;
     ensure!(
         (1..=PASS_LIMIT).contains(&preset.passes.len())
             && preset.pass_count as usize == preset.passes.len()
             && preset.textures.len() <= PASS_LIMIT,
-        "Slang preset exceeds the pass or texture limit"
+        "RetroArch preset exceeds the pass or texture limit"
     );
     let mut passes = Vec::with_capacity(preset.passes.len());
     let mut history = 0;
+    let feedback_pass = (0..preset.pass_count)
+        .contains(&preset.feedback_pass)
+        .then_some(preset.feedback_pass);
     for pass in preset.passes {
-        read_bounded(&pass.path, SHADER_BYTES).context("Read Slang shader")?;
-        let data = PassMeta::load(&pass.path, preset.features).context("Load Slang shader")?;
+        let source = read_bounded(&pass.path, SHADER_BYTES).context("Read RetroArch shader")?;
+        let data = if legacy
+            && pass
+                .path
+                .extension()
+                .is_some_and(|extension| extension == "glsl")
+        {
+            glsl::translate(&source, feedback_pass)
+                .with_context(|| format!("Translate RetroArch GLSL pass {}", pass.path.display()))?
+        } else {
+            PassMeta::load(&pass.path, preset.features).context("Load Slang shader")?
+        };
         ensure!(
             data.vertex.len() + data.fragment.len() <= 4 * SHADER_BYTES,
-            "Expanded Slang shader is too large"
+            "Expanded RetroArch shader is too large"
         );
         history = history
             .max(original_history_count(&data.fragment).max(original_history_count(&data.vertex)));
@@ -66,9 +85,14 @@ pub(super) fn prepare(path: &Path, fps: u16) -> Result<PreparedLayers> {
             meta: pass.meta,
         });
     }
+    // librashader renders its last pass at the destination size. Keep an
+    // explicitly scaled pass offscreen so its feedback uses that same size.
+    if let Some(last) = passes.last().filter(|pass| pass.meta.scaling.valid) {
+        passes.push(presentation_pass(preset.pass_count, &last.meta)?);
+    }
     ensure!(
         history <= PASS_LIMIT as u64,
-        "Slang preset requests too many history frames"
+        "RetroArch preset requests too many history frames"
     );
     let mut textures = Vec::with_capacity(preset.textures.len());
     let mut texture_bytes = 0;
@@ -77,7 +101,7 @@ pub(super) fn prepare(path: &Path, fps: u16) -> Result<PreparedLayers> {
         texture_bytes += bitmap.as_raw().len();
         ensure!(
             texture_bytes <= MAX_LAYER_TEXTURE_BYTES,
-            "Slang textures exceed 96 MiB"
+            "RetroArch textures exceed 96 MiB"
         );
         textures.push(TextureResource {
             data: bitmap.into(),
@@ -97,6 +121,7 @@ pub(super) fn prepare(path: &Path, fps: u16) -> Result<PreparedLayers> {
             ),
             fragment_only: false,
             assets: [None, None, None, None],
+            video: None,
             rectangle: None,
             particle_count: 0,
             additive: false,
@@ -110,7 +135,7 @@ pub(super) fn prepare(path: &Path, fps: u16) -> Result<PreparedLayers> {
         feedback: None,
         retro: Some(PreparedPreset {
             pack: ShaderPresetPack {
-                pass_count: preset.pass_count,
+                pass_count: passes.len() as i32,
                 passes,
                 textures,
                 parameters: preset.parameters,
@@ -118,6 +143,24 @@ pub(super) fn prepare(path: &Path, fps: u16) -> Result<PreparedLayers> {
             history,
         }),
     })
+}
+
+fn presentation_pass(id: i32, previous: &PassMeta) -> Result<PassResource> {
+    let data = glsl::translate(
+        "varying vec2 uv;\n#if defined(VERTEX)\nattribute vec4 VertexCoord;\nattribute vec2 TexCoord;\nuniform mat4 MVPMatrix;\nvoid main() { gl_Position = MVPMatrix * VertexCoord; uv = TexCoord; }\n#elif defined(FRAGMENT)\nuniform sampler2D Texture;\nvoid main() { gl_FragColor = texture(Texture, uv); }\n#endif",
+        None,
+    )?;
+    let mut meta = previous.clone();
+    meta.id = id;
+    meta.alias = None;
+    meta.filter = FilterMode::Linear;
+    meta.wrap_mode = WrapMode::ClampToEdge;
+    meta.mipmap_input = false;
+    meta.frame_count_mod = 0;
+    meta.srgb_framebuffer = false;
+    meta.float_framebuffer = false;
+    meta.scaling.valid = false;
+    Ok(PassResource { data, meta })
 }
 
 impl Retro {
@@ -146,11 +189,11 @@ impl Retro {
             [1, 1],
             ctx.device.limits().max_texture_dimension_2d,
         )
-        .context("Slang preset exceeds the GPU texture budget")?;
+        .context("RetroArch preset exceeds the GPU texture budget")?;
         let mut encoder = ctx
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Slang preset initialization"),
+                label: Some("RetroArch preset initialization"),
             });
         let mut chain = FilterChainWgpu::load_from_pack_deferred(
             preset.pack.clone(),
@@ -159,7 +202,7 @@ impl Retro {
             &mut encoder,
             None,
         )
-        .context("Compile Slang preset")?;
+        .context("Compile RetroArch preset")?;
         let submitted = ctx.submit([encoder.finish()]);
         ctx.device
             .poll(wgpu::Maintain::WaitForSubmissionIndex(submitted));
@@ -172,7 +215,7 @@ impl Retro {
         ctx.with_raw_queue_lock(|| {
             chain.frame(input, &viewport(&output, [1, 1]), &mut encoder, 0, None)
         })
-        .context("Validate Slang preset output")?;
+        .context("Validate RetroArch preset output")?;
         drop(encoder.finish());
         Ok(Self {
             chain,
@@ -206,7 +249,7 @@ impl Retro {
                 self.retained_bytes = bytes - u64::from(size[0]) * u64::from(size[1]) * 8;
             } else {
                 tracing::warn!(
-                    "Slang preset exceeds the GPU texture budget at {}x{}",
+                    "RetroArch preset exceeds the GPU texture budget at {}x{}",
                     size[0],
                     size[1]
                 );
@@ -226,7 +269,7 @@ impl Retro {
         });
         if let Err(error) = result {
             self.bypass = true;
-            tracing::warn!("Slang preset render failed: {error}");
+            tracing::warn!("RetroArch preset render failed: {error}");
             return false;
         }
         self.frame = self.frame.wrapping_add(1);
@@ -240,7 +283,7 @@ impl Retro {
 
 pub(super) fn target_texture(ctx: &WgpuContext, [width, height]: [u32; 2]) -> wgpu::Texture {
     ctx.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("Slang input or output"),
+        label: Some("RetroArch input or output"),
         size: wgpu::Extent3d {
             width,
             height,

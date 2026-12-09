@@ -16,6 +16,7 @@ use x11rb::protocol::xproto::{
 use x11rb::wrapper::ConnectionExt as _;
 use x11rb::xcb_ffi::XCBConnection;
 
+pub(crate) mod occlusion;
 mod pointer;
 
 /// X11 Backend handling connection and window management
