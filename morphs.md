@@ -386,7 +386,7 @@ enable = true
 location = [51.5, -0.12]
 
 [global.weather.mappings]
-rain = ["rain|intensity=0.8"]
+rain = ["rain|load=0.8"]
 clear = []
 ```
 

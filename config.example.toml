@@ -131,7 +131,7 @@ script-tick-interval = 1
 # output = "all"
 #
 # [global.weather.mappings]
-# drizzle = ["drizzle|intensity=0.6"]
+# drizzle = ["drizzle|load=0.6"]
 # thunderstorm = ["storm", "lightning"]
 # clear = []
 
