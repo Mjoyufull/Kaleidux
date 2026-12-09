@@ -383,26 +383,15 @@ fn init_gstreamer() -> anyhow::Result<std::time::Duration> {
     #[cfg(feature = "backend-appsink")]
     {
         use kaleidux_daemon::video::VideoBackendRequest;
-        if matches!(
-            kaleidux_daemon::video::get_video_backend_request(),
-            VideoBackendRequest::ForceFfmpeg | VideoBackendRequest::ForceMpv
-        ) {
+        if kaleidux_daemon::video::resolve_video_backend_request(
+            kaleidux_daemon::video::VideoBackendRequest::Auto,
+        ) != VideoBackendRequest::ForceAppsink
+        {
             return Ok(std::time::Duration::ZERO);
         }
         let gstreamer_start = Instant::now();
-        gstreamer::init()?;
-        if kaleidux_daemon::observability::trace_all::trace_all_enabled() {
-            gstreamer::log::set_active(true);
-            gstreamer::log::set_default_threshold(gstreamer::DebugLevel::Trace);
-            info!("[TRACE5] GStreamer debug threshold set to TRACE");
-        }
-        kaleidux_daemon::video::configure_hw_decoders();
-        kaleidux_daemon::video::validate_selected_video_mode(
-            kaleidux_daemon::video::get_video_mode(),
-        )?;
-        let gstreamer_duration = gstreamer_start.elapsed();
-        info!("GStreamer initialized.");
-        Ok(gstreamer_duration)
+        kaleidux_daemon::video::initialize_appsink()?;
+        Ok(gstreamer_start.elapsed())
     }
 }
 

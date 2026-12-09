@@ -63,6 +63,9 @@ struct NativeSurface {
     explicit_sync: Option<ZwpLinuxSurfaceSynchronizationV1>,
     drm_syncobj_surface: Option<WpLinuxDrmSyncobjSurfaceV1>,
     buffers: HashMap<(u64, u64), BufferSlot>,
+    active_session: Option<u64>,
+    feedback: Option<ZwpLinuxDmabufFeedbackV1>,
+    import_support: ImportSupport,
     viewport_geometry: Option<((u32, u32), (u32, u32))>,
     mapped: bool,
     egl_bound: bool,
@@ -74,6 +77,7 @@ struct PendingBuffer {
     output: String,
     session_id: u64,
     surface_id: u64,
+    modifier: u64,
     owner: VideoFrameStorage,
     source_size: (u32, u32),
     output_size: (u32, u32),
@@ -88,16 +92,10 @@ pub(super) struct NativeDmabufPresentation {
     pending: HashMap<ObjectId, PendingBuffer>,
     retired_buffers: HashMap<ObjectId, BufferSlot>,
     explicit_releases: HashMap<ObjectId, ObjectId>,
-    feedbacks: HashMap<String, ZwpLinuxDmabufFeedbackV1>,
-    formats: HashSet<(u32, u64)>,
-    rejected_modifiers: HashMap<String, HashSet<u64>>,
-    legacy_formats_loaded: bool,
     disabled: bool,
     logged_ready: bool,
-    logged_unsupported: bool,
     logged_linear_probe: bool,
     logged_present_block: HashSet<String>,
-    linear_bridge_disabled: bool,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -119,7 +117,12 @@ impl WaylandBackend {
             pending: self.native_dmabuf.pending.len(),
             retired: self.native_dmabuf.retired_buffers.len(),
             explicit_releases: self.native_dmabuf.explicit_releases.len(),
-            feedbacks: self.native_dmabuf.feedbacks.len(),
+            feedbacks: self
+                .native_dmabuf
+                .surfaces
+                .values()
+                .filter(|surface| surface.feedback.is_some())
+                .count(),
             ..NativeDmabufResourceCounts::default()
         };
         for surface in self.native_dmabuf.surfaces.values() {
@@ -180,12 +183,15 @@ impl WaylandBackend {
         }
     }
 
-    pub(crate) fn native_dmabuf_accepts_linear(&self) -> bool {
-        !self.native_dmabuf.linear_bridge_disabled
+    fn native_dmabuf_accepts_modifier(&self, output: &str, modifier: u64) -> bool {
+        !self.native_dmabuf.disabled
             && self
                 .native_dmabuf
-                .formats
-                .contains(&(DRM_FORMAT_NV12, DRM_FORMAT_MOD_LINEAR))
+                .surfaces
+                .get(output)
+                .is_some_and(|surface| {
+                    !surface.egl_bound && surface.import_support.accepts(modifier)
+                })
     }
 
     pub(crate) fn try_present_native_dmabuf(
@@ -195,8 +201,6 @@ impl WaylandBackend {
         frame: &VideoFrame,
         output_size: (u32, u32),
     ) -> bool {
-        self.reap_native_release_fences();
-        self.reap_stale_pending_buffers(output);
         if self.native_dmabuf.disabled || !native_surface_enabled() {
             self.log_present_block(output, "surface disabled");
             return false;
@@ -221,55 +225,28 @@ impl WaylandBackend {
             );
             return false;
         };
-        if self
-            .native_dmabuf
-            .rejected_modifiers
-            .get(output)
-            .is_some_and(|modifiers| modifiers.contains(&modifier))
-        {
-            return false;
-        }
         if !self.ensure_native_surface(qh, output) {
             return false;
         }
         self.retire_stale_native_buffers(output, frame.session_id);
-        if !self.native_dmabuf.legacy_formats_loaded {
-            self.native_dmabuf.formats.extend(
-                self.dmabuf_state
-                    .modifiers()
-                    .iter()
-                    .map(|format| (format.format, format.modifier)),
-            );
-            self.native_dmabuf.legacy_formats_loaded = true;
-        }
-        let presentation_modifier = if let Some(presentation_modifier) =
-            select_presentation_modifier(&self.native_dmabuf.formats, modifier)
-        {
-            presentation_modifier
-        } else {
-            if !self.native_dmabuf.formats.is_empty() && !self.native_dmabuf.logged_unsupported {
-                let advertised = self
-                    .native_dmabuf
-                    .formats
-                    .iter()
-                    .filter_map(|(format, advertised_modifier)| {
-                        (*format == DRM_FORMAT_NV12).then_some(*advertised_modifier)
-                    })
-                    .collect::<Vec<_>>();
-                info!(
-                    "[NATIVE-WAYLAND] composed NV12 modifier {modifier:#018x} has no exact match in surface feedback NV12={advertised:x?}; implicit-only import is rejected because it produced corrupt chroma on this compositor, retaining single-GPU-copy"
-                );
-                self.native_dmabuf.logged_unsupported = true;
-            }
-            if !self.native_dmabuf.formats.is_empty() {
-                self.native_dmabuf
-                    .rejected_modifiers
-                    .entry(output.to_string())
-                    .or_default()
-                    .insert(modifier);
-            }
+        let Some(surface) = self.native_dmabuf.surfaces.get_mut(output) else {
             return false;
         };
+        let Some(formats) = &surface.import_support.advertised else {
+            return false;
+        };
+        if surface.import_support.refused.contains(&modifier) {
+            return false;
+        }
+        let Some(presentation_modifier) = select_presentation_modifier(formats, modifier) else {
+            info!(
+                "[NATIVE-WAYLAND] {output}: NV12 modifier {modifier:#018x} is absent from surface feedback; using composition"
+            );
+            surface.import_support.refused.insert(modifier);
+            return false;
+        };
+        self.reap_native_release_fences();
+        self.reap_stale_pending_buffers(output);
 
         if modifier == DRM_FORMAT_MOD_LINEAR && !self.native_dmabuf.logged_linear_probe {
             debug!(
@@ -347,12 +324,14 @@ impl WaylandBackend {
                 "[NATIVE-WAYLAND] could not submit linear bridge surface={} for compositor import",
                 descriptor.surface_id
             );
-            self.native_dmabuf.linear_bridge_disabled = true;
+            if let Some(surface) = self.native_dmabuf.surfaces.get_mut(output) {
+                surface.import_support.refused.insert(modifier);
+            }
         }
         created
     }
 
-    pub(crate) fn native_dmabuf_slot_available(
+    fn native_dmabuf_slot_available(
         &mut self,
         output: &str,
         session_id: u64,
@@ -397,14 +376,13 @@ impl WaylandBackend {
                 pending.params.destroy();
             }
         }
+        self.native_dmabuf.logged_present_block.remove(output);
         let Some(mut surface) = self.native_dmabuf.surfaces.remove(output) else {
-            if let Some(feedback) = self.native_dmabuf.feedbacks.remove(output) {
-                feedback.destroy();
-            }
-            self.native_dmabuf.rejected_modifiers.remove(output);
-            self.native_dmabuf.logged_present_block.remove(output);
             return;
         };
+        if let Some(feedback) = surface.feedback.take() {
+            feedback.destroy();
+        }
 
         surface.surface.attach(None, 0, 0);
         surface.surface.commit();
@@ -430,17 +408,16 @@ impl WaylandBackend {
         }
         surface.subsurface.destroy();
         surface.surface.destroy();
-        if let Some(feedback) = self.native_dmabuf.feedbacks.remove(output) {
-            feedback.destroy();
-        }
-        self.native_dmabuf.rejected_modifiers.remove(output);
-        self.native_dmabuf.logged_present_block.remove(output);
     }
 
     fn retire_stale_native_buffers(&mut self, output: &str, active_session_id: u64) {
         let Some(surface) = self.native_dmabuf.surfaces.get_mut(output) else {
             return;
         };
+        if surface.active_session == Some(active_session_id) {
+            return;
+        }
+        surface.active_session = Some(active_session_id);
         let stale_keys: Vec<_> = surface
             .buffers
             .keys()
@@ -484,10 +461,8 @@ impl WaylandBackend {
         // has delivered DMA-BUF feedback we do not yet know which modifiers it
         // accepts, so the direct and linear-bridge paths cannot be evaluated;
         // hold GL back and let WGPU composition cover those first few frames.
-        if self.native_dmabuf.formats.is_empty() {
-            return None;
-        }
         let surface = self.native_dmabuf.surfaces.get(output)?;
+        surface.import_support.advertised.as_ref()?;
         Some((
             conn.backend().display_ptr() as *mut std::ffi::c_void,
             surface.surface.id(),
@@ -538,6 +513,14 @@ impl WaylandBackend {
             None
         };
         self.configure_color_surface(output, &surface, qh);
+        let feedback = self.dmabuf_state.get_surface_feedback(&surface, qh).ok();
+        let formats = (self.dmabuf_state.version() == Some(3)).then(|| {
+            self.dmabuf_state
+                .modifiers()
+                .iter()
+                .filter_map(nv12_format)
+                .collect()
+        });
         self.native_dmabuf.surfaces.insert(
             output.to_string(),
             NativeSurface {
@@ -547,19 +530,18 @@ impl WaylandBackend {
                 explicit_sync,
                 drm_syncobj_surface: None,
                 buffers: HashMap::new(),
+                active_session: None,
+                feedback,
+                import_support: ImportSupport {
+                    advertised: formats,
+                    refused: HashSet::new(),
+                },
                 viewport_geometry: None,
                 mapped: false,
                 egl_bound: false,
                 last_presentation_feedback_request: None,
             },
         );
-        if !self.native_dmabuf.feedbacks.contains_key(output)
-            && let Ok(feedback) = self.dmabuf_state.get_surface_feedback(&surface, qh)
-        {
-            self.native_dmabuf
-                .feedbacks
-                .insert(output.to_string(), feedback);
-        }
         true
     }
 
@@ -619,6 +601,7 @@ impl WaylandBackend {
                 output: output.to_string(),
                 session_id: frame.session_id,
                 surface_id: descriptor.surface_id,
+                modifier,
                 owner: frame.storage.clone(),
                 source_size: (frame.width, frame.height),
                 output_size,
@@ -652,6 +635,13 @@ impl WaylandBackend {
             buffer.destroy();
             return;
         };
+        if surface.active_session != Some(pending.session_id)
+            || !surface.import_support.accepts(pending.modifier)
+            || surface.egl_bound
+        {
+            buffer.destroy();
+            return;
+        }
         let key = (pending.session_id, pending.surface_id);
         let mut slot = BufferSlot {
             buffer,
@@ -705,12 +695,18 @@ impl WaylandBackend {
         &mut self,
         params: &zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1,
     ) {
-        self.native_dmabuf.pending.remove(&params.id());
+        let pending = self.native_dmabuf.pending.remove(&params.id());
         params.destroy();
-        self.native_dmabuf.disabled = true;
-        warn!(
-            "[NATIVE-WAYLAND] compositor rejected the advertised NV12 modifier; degrading to single-GPU-copy composition"
-        );
+        if let Some(pending) = pending
+            && let Some(surface) = self.native_dmabuf.surfaces.get_mut(&pending.output)
+            && surface.active_session == Some(pending.session_id)
+        {
+            surface.import_support.refused.insert(pending.modifier);
+            warn!(
+                "[NATIVE-WAYLAND] {}: compositor rejected NV12 modifier {:#018x}; falling back for this modifier",
+                pending.output, pending.modifier
+            );
+        }
     }
 
     fn native_buffer_released(&mut self, buffer: &wl_buffer::WlBuffer) {
@@ -834,31 +830,34 @@ impl DmabufHandler for WaylandBackend {
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _proxy: &wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1,
+        proxy: &ZwpLinuxDmabufFeedbackV1,
         feedback: DmabufFeedback,
     ) {
-        let table = feedback.format_table();
-        self.native_dmabuf.formats.extend(
-            feedback
-                .tranches()
-                .iter()
-                .flat_map(|tranche| tranche.formats.iter())
-                .filter_map(|index| table.get(usize::from(*index)))
-                .map(|format| (format.format, format.modifier)),
-        );
-        // Surface feedback can arrive after an initial legacy/global-format
-        // decision. Retry only when the compositor has supplied new evidence.
-        self.native_dmabuf.rejected_modifiers.clear();
-        let nv12_modifiers = self
+        let Some((output, surface)) = self
             .native_dmabuf
-            .formats
+            .surfaces
+            .iter_mut()
+            .find(|(_, surface)| surface.feedback.as_ref() == Some(proxy))
+        else {
+            return;
+        };
+        let table = feedback.format_table();
+        let formats = feedback
+            .tranches()
             .iter()
-            .filter_map(|(format, modifier)| (*format == DRM_FORMAT_NV12).then_some(*modifier))
-            .collect::<Vec<_>>();
+            .flat_map(|tranche| tranche.formats.iter())
+            .filter_map(|index| table.get(usize::from(*index)))
+            .filter_map(nv12_format)
+            .collect::<HashSet<_>>();
         debug!(
-            "[NATIVE-WAYLAND] compositor DMA-BUF feedback contains {} format/modifier pairs; NV12={nv12_modifiers:x?}",
-            self.native_dmabuf.formats.len(),
+            "[NATIVE-WAYLAND] {output}: surface DMA-BUF feedback device={} NV12={:x?}",
+            feedback.main_device(),
+            formats
+                .iter()
+                .map(|(_, modifier)| modifier)
+                .collect::<Vec<_>>(),
         );
+        surface.import_support.replace_feedback(formats);
     }
 
     fn created(
@@ -1071,6 +1070,33 @@ fn common_modifier(descriptor: &NativeDmaBufNv12) -> Option<u64> {
         .then_some(first)
 }
 
+/// The last complete import advertisement for one surface. None means the
+/// compositor has not sent feedback yet. An empty set is a complete answer.
+#[derive(Default)]
+struct ImportSupport {
+    advertised: Option<HashSet<(u32, u64)>>,
+    refused: HashSet<u64>,
+}
+
+impl ImportSupport {
+    fn accepts(&self, modifier: u64) -> bool {
+        !self.refused.contains(&modifier)
+            && self
+                .advertised
+                .as_ref()
+                .is_some_and(|formats| select_presentation_modifier(formats, modifier).is_some())
+    }
+
+    fn replace_feedback(&mut self, formats: HashSet<(u32, u64)>) {
+        self.advertised = Some(formats);
+        self.refused.clear();
+    }
+}
+
+fn nv12_format(format: &smithay_client_toolkit::dmabuf::DmabufFormat) -> Option<(u32, u64)> {
+    (format.format == DRM_FORMAT_NV12).then_some((format.format, format.modifier))
+}
+
 fn select_presentation_modifier(
     formats: &HashSet<(u32, u64)>,
     actual_modifier: u64,
@@ -1121,6 +1147,27 @@ fn native_surface_enabled() -> bool {
 mod tests {
     use super::*;
     use std::os::fd::FromRawFd;
+
+    #[test]
+    fn revised_feedback_replaces_only_the_target_surfaces_import_support() {
+        let tiled = 0x0100_0000_0000_0002;
+        let mut external = ImportSupport::default();
+        let mut internal = ImportSupport::default();
+        assert!(!external.accepts(tiled));
+        external.replace_feedback(HashSet::from([(DRM_FORMAT_NV12, tiled)]));
+        internal.replace_feedback(HashSet::from([(DRM_FORMAT_NV12, DRM_FORMAT_MOD_LINEAR)]));
+        assert!(external.accepts(tiled));
+        assert!(!internal.accepts(tiled));
+
+        internal.refused.insert(DRM_FORMAT_MOD_LINEAR);
+        external.replace_feedback(HashSet::new());
+        assert!(!external.accepts(tiled));
+        assert!(!internal.accepts(DRM_FORMAT_MOD_LINEAR));
+
+        internal.replace_feedback(HashSet::from([(DRM_FORMAT_NV12, DRM_FORMAT_MOD_LINEAR)]));
+        assert!(internal.accepts(DRM_FORMAT_MOD_LINEAR));
+        assert!(!external.accepts(DRM_FORMAT_MOD_LINEAR));
+    }
 
     #[test]
     fn direct_surface_requires_exact_nv12_modifier() {
@@ -1225,9 +1272,9 @@ pub(crate) fn present_native_frame(
     // appsink-owned DMA-BUF frames stay in the composed renderer; probing the
     // native surface for them creates an EGL stack that can never present the
     // frame and incorrectly records an import failure.
-    if !matches!(frame.format, VideoFrameFormat::NativeDmaBufNv12 { .. }) {
+    let VideoFrameFormat::NativeDmaBufNv12 { frame: descriptor } = &frame.format else {
         return false;
-    }
+    };
 
     // 1. The decoder surface itself, when the compositor accepts its modifier.
     if backend.try_present_native_dmabuf(qh, output, frame, output_size) {
@@ -1238,17 +1285,12 @@ pub(crate) fn present_native_frame(
         return true;
     }
 
-    // 2. One Vulkan blit into a linear buffer the compositor can always import.
-    let linear_slot_available = match &frame.format {
-        VideoFrameFormat::NativeDmaBufNv12 { frame: descriptor } => {
-            backend.native_dmabuf_slot_available(output, frame.session_id, descriptor.surface_id)
-        }
-        _ => false,
-    };
+    // 2. One Vulkan copy into a linear buffer advertised for this surface.
     let drm_syncobj = backend.native_drm_syncobj_available();
     let explicit_sync = !drm_syncobj && backend.native_explicit_sync_available();
-    if backend.native_dmabuf_accepts_linear()
-        && linear_slot_available
+    let can_bridge = backend.native_dmabuf_accepts_modifier(output, DRM_FORMAT_MOD_LINEAR);
+    if can_bridge
+        && backend.native_dmabuf_slot_available(output, frame.session_id, descriptor.surface_id)
         && let Some(bridged) =
             renderer.prepare_linear_native_wayland_frame(frame, drm_syncobj, explicit_sync)
     {
@@ -1274,8 +1316,10 @@ pub(crate) fn present_native_frame(
     // 3. Optional EGLImage -> GL round-trip. Some compositors acknowledge the
     //    swaps without repainting an otherwise idle background subsurface, so
     //    this diagnostic path is opt-in and composition is the safe fallback.
-    if !backend.native_dmabuf_accepts_linear()
+    if !can_bridge
         && crate::renderer::Renderer::native_gl_surface_requested()
+        && common_modifier(descriptor)
+            .is_none_or(|modifier| !backend.native_dmabuf_accepts_modifier(output, modifier))
         && let Some((display_ptr, surface_id)) = backend.native_gl_surface_target(qh, conn, output)
         && renderer.try_present_native_gl_surface(frame, display_ptr, surface_id, output_size)
     {

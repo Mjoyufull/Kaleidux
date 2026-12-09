@@ -24,6 +24,31 @@ pub use capabilities::{
 };
 use capabilities::{build_video_sink_caps, is_nvcodec_decoder_factory};
 
+/// Auto can enter appsink after the preferred decoder fails. Initialize it
+/// once before building a pipeline, including when concurrent loads fall back.
+pub fn initialize_appsink() -> anyhow::Result<()> {
+    static INITIALIZED: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    INITIALIZED
+        .get_or_init(|| {
+            let initialize = || -> anyhow::Result<()> {
+                gst::init()?;
+                if crate::observability::trace_all::trace_all_enabled() {
+                    gst::log::set_active(true);
+                    gst::log::set_default_threshold(gst::DebugLevel::Trace);
+                    info!("[TRACE5] GStreamer debug threshold set to TRACE");
+                }
+                configure_hw_decoders();
+                validate_selected_video_mode(get_video_mode())?;
+                info!("GStreamer initialized for video.");
+                Ok(())
+            };
+            initialize().map_err(|error| format!("{error:#}"))
+        })
+        .as_ref()
+        .copied()
+        .map_err(|error| anyhow::anyhow!("{error}"))
+}
+
 #[path = "video/bus.rs"]
 mod bus;
 use bus::BusWatchHandle;
@@ -431,6 +456,7 @@ impl VideoPlayer {
             }
         }
 
+        initialize_appsink()?;
         let pipeline_name = if gst::ElementFactory::find("playbin3").is_some() {
             "playbin3"
         } else if gst::ElementFactory::find("playbin").is_some() {

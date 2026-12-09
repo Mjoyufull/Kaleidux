@@ -35,6 +35,7 @@ Supports Wayland & X11, 50+ GLSL transitions, and FFmpeg, GStreamer, and libmpv 
 - **Hardware-accelerated video**: Hardware decoding and GPU frame delivery where the codec, driver, and renderer support them.
 - **Hardware-accelerated rendering**: Powered by `wgpu` for low CPU overhead during rendering and transitions.
 - **Image support**: High-performance image loading and rendering.
+- **Still renderer**: Display a static image on Wayland through [`kaleidux-still`](./USAGE.md#still-renderer) with shared-memory buffers.
 - **50+ Transitions**: GLSL transitions from [GL Transitions](https://gl-transitions.com/), including fade, cube, doom, wipe, and ripple.
 - **Multi-Monitor**: Independent queue management for each output.
 - **Monitor Behaviors**: `Independent`, `Synchronized`, or `Grouped` monitor support.
@@ -111,7 +112,7 @@ Smaller supported builds use explicit feature bundles:
 # All video backends, Wayland only
 cargo build --release -p kaleidux-daemon --no-default-features --features wayland-only
 
-# Static images on Wayland; no video backend
+# Daemon with GPU image rendering and no video backend
 cargo build --release -p kaleidux-daemon --no-default-features --features minimal-static
 
 # One video backend on Wayland
@@ -256,6 +257,7 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) and [PROJECT_STANDARDS.md](./PROJECT_ST
 - [Yin](https://github.com/saverinonrails/yin), a useful modern comparison
 - [kacau](https://codeberg.org/touto/kacau)
 - [Phonto](https://github.com/museslabs/phonto), for YouTube support
+- [Skwd-paper](https://github.com/liixini/skwd-paper), for the still renderer
 - [WayWal](https://github.com/Execorn/wwal)
 - [waul](https://github.com/hoppxi/waul)
 - [gesso](https://github.com/saltnpepper97/gesso)

@@ -1902,6 +1902,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "kaleidux-still"
+version = "0.0.1-kneecap"
+dependencies = [
+ "anyhow",
+ "clap",
+ "fast_image_resize",
+ "image",
+ "libc",
+ "rustix",
+ "smithay-client-toolkit",
+ "wayland-client",
+ "wayland-protocols",
+]
+
+[[package]]
 name = "khronos-egl"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

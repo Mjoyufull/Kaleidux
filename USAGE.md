@@ -185,6 +185,18 @@ with `./target/release/kaleidux-daemon --display-backend x11` or
 `--display-backend wayland`. Wayland requires `wlr-layer-shell` and a build
 with `display-wayland`. X11 requires `display-x11`.
 
+### Still renderer
+
+Run `kaleidux-still` for a fixed image on a Wayland desktop with layer-shell. The renderer presents the image through shared memory and sleeps until an output changes. It supports PNG, JPEG, WebP, BMP and QOI.
+
+```sh
+cargo build --locked --release -p kaleidux-still
+./target/release/kaleidux-still "$HOME/Pictures/wallpaper.png"
+./target/release/kaleidux-still "$HOME/Pictures/wallpaper.png" --output DP-1 --fit contain
+```
+
+Repeat `--output` to select several monitors. Without it, the image follows all connected outputs. Fractional scaling uses the compositor's preferred scale when available. The default fit is `cover`. `contain` fits the whole image over black, and `stretch` fills the screen. Use the regular daemon for `kldctl`, slideshows, shaders, morphs and video.
+
 ### Socket Resolution
 
 The daemon binds its IPC Unix domain socket in this order:

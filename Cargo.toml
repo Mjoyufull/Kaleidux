@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "kaleidux-daemon",
+    "kaleidux-still",
     "kldctl",
     "kaleidux-common",
 ]
