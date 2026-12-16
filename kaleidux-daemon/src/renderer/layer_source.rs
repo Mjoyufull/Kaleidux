@@ -296,8 +296,13 @@ fn prepare_layer_in(
     let mut font = None;
     let mut colour = "#ffffff";
     let mut bitmap_fit = None;
-    let mut bitmap_align_left = false;
+    let mut bitmap_align = 1u32;
     let mut bitmap_radius = 0.0f32;
+    let mut bitmap_sweep = [0.0; 4];
+    let mut supersample = false;
+    let glass = stage == LayerStage::Morph && name.starts_with("glass-");
+    let mut glass_tint = [1.0; 4];
+    let mut glass_opacity = 1.0f32;
     let weather = matches!(
         (stage, name),
         (
@@ -308,11 +313,22 @@ fn prepare_layer_in(
     let mut weather_wind = 0.25f32;
     let mut weather_gust = 0.25f32;
     let mut weather_load = 0.22f32;
+    let mut snow_pool = true;
     for option in options.split('|').filter(|option| !option.is_empty()) {
         let (key, value) = option
             .split_once('=')
             .context("Expected layer option key=value")?;
         match key {
+            "aa" if stage != LayerStage::Filter && !fragment_only => {
+                supersample = match value {
+                    "off" => false,
+                    "4x" => true,
+                    _ => anyhow::bail!("Use aa=off or aa=4x"),
+                };
+            }
+            "pool" if stage == LayerStage::Morph && matches!(name, "snow" | "blizzard") => {
+                snow_pool = value.parse().context("Use pool=true or pool=false")?;
+            }
             "rect" if stage == LayerStage::Morph => rectangle = Some(parse_rectangle(value)?),
             "blend" if stage != LayerStage::Filter => {
                 additive = match value {
@@ -361,6 +377,18 @@ fn prepare_layer_in(
             }
             "font" if stage == LayerStage::Morph => font = Some(value),
             "colour" | "color" if stage == LayerStage::Morph => colour = value,
+            "tint" if glass => glass_tint = linear_colour(value)?,
+            "opacity" if glass => {
+                glass_opacity = value.parse().context("Use an opacity between 0 and 1")?;
+                anyhow::ensure!(
+                    (0.0..=1.0).contains(&glass_opacity),
+                    "Use an opacity between 0 and 1"
+                );
+            }
+            "sweep-colour" if stage == LayerStage::Morph && name.starts_with("text=") => {
+                bitmap_sweep = linear_colour(value)?;
+                bitmap_fit.get_or_insert(1);
+            }
             "fit"
                 if stage == LayerStage::Morph
                     && (name.starts_with("text=") || name.starts_with("image=")) =>
@@ -372,10 +400,11 @@ fn prepare_layer_in(
                 });
             }
             "align" if stage == LayerStage::Morph && name.starts_with("text=") => {
-                bitmap_align_left = match value {
-                    "left" => true,
-                    "center" => false,
-                    _ => anyhow::bail!("Use align=left or align=center"),
+                bitmap_align = match value {
+                    "left" => 0,
+                    "center" => 1,
+                    "right" => 2,
+                    _ => anyhow::bail!("Use align=left, center or right"),
                 };
                 bitmap_fit.get_or_insert(1);
             }
@@ -415,10 +444,10 @@ fn prepare_layer_in(
     }
     let bitmap_body = || {
         if bitmap_fit.is_some() || bitmap_radius > 0.0 {
+            let [r, g, b, a] = bitmap_sweep;
             format!(
-                "const BITMAP_FIT: u32 = {}u;\nconst BITMAP_LEFT: bool = {};\nconst BITMAP_RADIUS: f32 = {:.8};\n{}",
+                "const BITMAP_FIT: u32 = {}u;\nconst BITMAP_ALIGN: u32 = {bitmap_align}u;\nconst BITMAP_RADIUS: f32 = {:.8};\nconst BITMAP_SWEEP: vec4<f32> = vec4<f32>({r:.8},{g:.8},{b:.8},{a:.8});\n{}",
                 bitmap_fit.unwrap_or(0),
-                bitmap_align_left,
                 bitmap_radius,
                 include_str!("../shaders/layers/bitmap-fit.wgsl")
             )
@@ -458,13 +487,31 @@ fn prepare_layer_in(
         )
     } else if weather {
         format!(
-            "const WEATHER_WIND: f32 = {weather_wind:.7};\nconst WEATHER_GUST: f32 = {weather_gust:.7};\nconst WEATHER_LOAD: f32 = {weather_load:.7};\n{body}"
+            "const WEATHER_WIND: f32 = {weather_wind:.7};\nconst WEATHER_GUST: f32 = {weather_gust:.7};\nconst WEATHER_LOAD: f32 = {weather_load:.7};\nconst SNOW_POOL: bool = {snow_pool};\n{body}"
+        )
+    } else if glass {
+        let [r, g, b, a] = glass_tint;
+        format!(
+            "const GLASS_TINT: vec4<f32> = vec4<f32>({r:.8}, {g:.8}, {b:.8}, {:.8});\n{body}",
+            a * glass_opacity
         )
     } else {
         body
     };
     let source = if fragment_only {
         super::layer_glsl::translate(stage, &body)?
+    } else if supersample {
+        let vertex = FRAME
+            .split_once("@fragment")
+            .expect("layer frame has a fragment entry")
+            .0;
+        [
+            UNIFORMS,
+            vertex,
+            include_str!("../shaders/layers/supersample.wgsl"),
+            &body,
+        ]
+        .join("\n")
     } else {
         assemble(stage, &body)
     };
@@ -526,9 +573,23 @@ pub(crate) fn prepare_scene_label(
     let bitmap = super::layer_bitmap::label(text, font, colour)?;
     let fit = include_str!("../shaders/layers/bitmap-fit.wgsl");
     let body = format!(
-        "const BITMAP_FIT: u32 = 1u;\nconst BITMAP_LEFT: bool = false;\nconst BITMAP_RADIUS: f32 = 0.0;\n{fit}"
+        "const BITMAP_FIT: u32 = 1u;\nconst BITMAP_ALIGN: u32 = 1u;\nconst BITMAP_RADIUS: f32 = 0.0;\nconst BITMAP_SWEEP: vec4<f32> = vec4<f32>(0.0);\n{fit}"
     );
     prepare_bitmap_layer("Workshop text".into(), bitmap, Some(rect), &body)
+}
+
+fn linear_colour(value: &str) -> Result<[f32; 4]> {
+    let [r, g, b, a] =
+        crate::media_source::parse_colour(value).context("Use #RRGGBB or #RRGGBBAA")?;
+    let linear = |value| {
+        let value = f32::from(value) / 255.0;
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    Ok([linear(r), linear(g), linear(b), f32::from(a) / 255.0])
 }
 
 pub(crate) fn prepare_particle_layer(
@@ -700,6 +761,9 @@ fn read_body(stage: LayerStage, name: &str) -> Result<String> {
         return super::layer_text::body(text);
     }
     match (stage, name) {
+        (LayerStage::Filter, "fxaa") => {
+            return Ok(include_str!("../shaders/layers/fxaa.wgsl").into());
+        }
         (LayerStage::Filter, "crt") => return Ok(include_str!("../shaders/layers/crt.wgsl").into()),
         (LayerStage::Filter, "mono") => {
             return Ok(include_str!("../shaders/layers/mono.wgsl").into());
@@ -728,7 +792,14 @@ fn read_body(stage: LayerStage, name: &str) -> Result<String> {
             };
             let rain = include_str!("../shaders/layers/rain.wgsl");
             let output = if stage == LayerStage::Filter {
-                "let base = sample(uv + rain.offset / frame.size); return vec4<f32>(mix(base.rgb, rain.colour, rain.alpha), base.a);"
+                "let point = uv + rain.offset / frame.size;
+                let spread = (1.0 + rain.focus * 6.0) / frame.size;
+                let base = sample(point);
+                let soft = (sample(point + spread).rgb + sample(point - spread).rgb
+                    + sample(point + spread * vec2<f32>(-1.0, 1.0)).rgb
+                    + sample(point + spread * vec2<f32>(1.0, -1.0)).rgb) * 0.25;
+                let transmitted = mix(base.rgb, soft, rain.focus * 0.56);
+                return vec4<f32>(mix(transmitted, rain.colour, rain.alpha), base.a);"
             } else {
                 "return vec4<f32>(rain.colour, rain.alpha);"
             };
@@ -750,6 +821,19 @@ fn read_body(stage: LayerStage, name: &str) -> Result<String> {
         }
         (LayerStage::Morph, "lightning") => {
             return Ok(include_str!("../shaders/layers/lightning.wgsl").into());
+        }
+        (LayerStage::Morph, "glass-meter" | "glass-battery" | "glass-clock") => {
+            let sample = match name {
+                "glass-battery" => {
+                    "let colour = select(vec3<f32>(0.38, 0.93, 0.69), vec3<f32>(1.0, 0.31, 0.42), frame.power.x < 0.20); return vec4<f32>(frame.power.x, colour);"
+                }
+                "glass-clock" => "return vec4<f32>(fract(frame.date.w / 3600.0), 0.52, 0.74, 1.0);",
+                _ => "return vec4<f32>(clamp(frame.data.x, 0.0, 1.0), 0.46, 0.85, 1.0);",
+            };
+            let glass = include_str!("../shaders/layers/glass-instrument.wgsl");
+            return Ok(format!(
+                "fn instrument_value(uv: vec2<f32>) -> vec4<f32> {{ {sample} }}\n{glass}"
+            ));
         }
         (LayerStage::Morph, "battery") => {
             return Ok(include_str!("../shaders/layers/battery.wgsl").into());
@@ -951,6 +1035,15 @@ mod tests {
     fn built_in_layers_obey_the_fragment_abi() {
         for (stage, name) in [
             (LayerStage::Filter, "crt"),
+            (LayerStage::Filter, "fxaa"),
+            (
+                LayerStage::Morph,
+                "glass-panel|aa=4x|tint=#d8ebff|opacity=0.6",
+            ),
+            (LayerStage::Morph, "snow|pool=false"),
+            (LayerStage::Morph, "glass-battery"),
+            (LayerStage::Morph, "glass-clock"),
+            (LayerStage::Morph, "glass-meter"),
             (LayerStage::Filter, "mono"),
             (LayerStage::Filter, "pan"),
             (LayerStage::Filter, "parallax|intensity=0.8"),

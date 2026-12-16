@@ -10,7 +10,7 @@ pub(crate) fn web_interactive(ctx: &MainLoopContext, output: &str) -> bool {
         && ctx
             .video_players
             .get(output)
-            .is_some_and(crate::video::VideoPlayer::is_web_wallpaper)
+            .is_some_and(crate::video::VideoPlayer::uses_canvas_inputs)
 }
 
 pub(crate) fn position(ctx: &mut MainLoopContext, output: &str, pointer: [f32; 4], active: bool) {

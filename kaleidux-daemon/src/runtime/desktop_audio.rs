@@ -95,7 +95,7 @@ impl MainLoopContext {
                             || self
                                 .video_players
                                 .get(name)
-                                .is_some_and(|player| player.is_web_wallpaper()))
+                                .is_some_and(|player| player.uses_canvas_inputs()))
                 })
         });
         self.desktop_audio.update(source, &self.rule_command_sender);

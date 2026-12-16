@@ -86,6 +86,7 @@ impl MainLoopContext {
                     batch_trigger_time: None,
                     shared_image_target: change.shared_image_target,
                     transition_override: None,
+                    workshop_properties: None,
                     log_prefix,
                 },
                 ContentSwitchContext {

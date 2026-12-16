@@ -57,6 +57,7 @@ pub enum VideoBackendKind {
     Ffmpeg,
     Gif,
     Web,
+    Workshop,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

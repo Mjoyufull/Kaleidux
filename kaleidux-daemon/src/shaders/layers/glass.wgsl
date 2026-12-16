@@ -50,7 +50,7 @@ fn layer(uv: vec2<f32>) -> vec4<f32> {
         let haze = 1.0 - smoothstep(0.18, 0.83, length(falloff));
         let edges = min(uv, 1.0 - uv);
         let mask = smoothstep(0.0, 0.11, edges.x) * smoothstep(0.0, 0.24, edges.y);
-        return vec4<f32>(0.006, 0.011, 0.024, haze * mask * 0.44);
+        return vec4<f32>(vec3<f32>(0.006, 0.011, 0.024) * GLASS_TINT.rgb, haze * mask * 0.44 * GLASS_TINT.a);
     }
     let viewport = 1.0 / max(vec2<f32>(fwidth(uv.x), fwidth(uv.y)), vec2<f32>(0.00001));
     if GLASS_ROLE == 7u {
@@ -75,21 +75,28 @@ fn layer(uv: vec2<f32>) -> vec4<f32> {
             vec2<f32>(half_size.x * 0.31, 6.0), 5.0);
         distance = smooth_union(body, contact, 12.0);
     }
-    let mask = 1.0 - smoothstep(-0.75, 0.75, distance);
+    let entry = frame.timing.w;
+    let wave = sin(uv.x * 11.0 + uv.y * 7.0 + entry * 5.0)
+        + 0.45 * sin(uv.x * 19.0 - uv.y * 8.0 - entry * 3.0);
+    distance += wave * min(2.7, short_edge * 0.075) * (0.43 + entry);
+    let mask = 1.0 - smoothstep(-1.12, 1.12, distance);
     let upper = 1.0 - uv.y;
     let bevel = exp(-max(-distance, 0.0) * 0.32);
-    let rim = exp(-abs(distance + 1.0) * 0.88);
+    let rim = exp(-abs(distance + 1.2) * 0.66);
     let key = exp(-length((uv - vec2<f32>(0.22, 0.03)) * vec2<f32>(1.4, 3.5)) * 3.5);
     let bounce = pow(uv.y, 4.0) * (0.45 + uv.x * 0.55);
     let light = clamp(bevel * (0.18 + 0.27 * upper) + key * 0.28 + rim * (0.25 + 0.28 * upper), 0.0, 1.0);
     let tint = mix(vec3<f32>(0.018, 0.029, 0.055), vec3<f32>(0.066, 0.126, 0.182), upper);
-    let glass = mix(tint + bounce * vec3<f32>(0.045, 0.026, 0.069), vec3<f32>(0.75, 0.91, 1.0), light);
-    let alpha = select(0.70, 0.28, button);
-    var colour = vec4<f32>(glass, mask * min(0.98, alpha + rim * 0.23));
+    let material = (tint + bounce * vec3<f32>(0.045, 0.026, 0.069)) * GLASS_TINT.rgb;
+    let glass = mix(material, vec3<f32>(0.75, 0.91, 1.0), light);
+    let cloud = exp(-pow(length((uv - vec2<f32>(0.25 + wave * 0.043, 0.38))
+        * vec2<f32>(1.5, 2.2)), 2.0) * 1.6);
+    let alpha = select(0.28 + cloud * 0.15, 0.12 + cloud * 0.16, button);
+    var colour = vec4<f32>(glass, mask * min(0.98, alpha + rim * (0.14 + key * 0.15)) * GLASS_TINT.a);
     if button {
         let glint = (uv - vec2<f32>(0.28, 0.24)) * vec2<f32>(1.2, 1.8);
         let lens = exp(-dot(glint, glint) * 17.0);
-        colour = mix(colour, vec4<f32>(0.72, 0.87, 0.98, 0.62 * mask), lens * 0.59);
+        colour = mix(colour, vec4<f32>(0.72, 0.87, 0.98, 0.62 * mask * GLASS_TINT.a), lens * 0.59);
         let glyph = icon(p, short_edge * 1.85);
         let ink = select(vec3<f32>(0.95, 0.985, 1.0), vec3<f32>(1.0, 0.61, 0.78), GLASS_ACTIVE);
         colour = mix(colour, vec4<f32>(ink, 1.0), glyph * mask);

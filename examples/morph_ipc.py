@@ -14,6 +14,8 @@ def client_binary():
 
 
 def socket_path():
+    if path := os.environ.get("KLD_SOCKET"):
+        return Path(path)
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     if runtime:
         return Path(runtime) / "kaleidux.sock"
@@ -21,10 +23,10 @@ def socket_path():
     return Path("/tmp") / f"kaleidux-{user}.sock"
 
 
-def exchange(path, method, params):
+def exchange(path, method, params, timeout=2.5):
     request = json.dumps({"method": method, "params": params}).encode() + b"\n"
     with socket.socket(socket.AF_UNIX) as connection:
-        connection.settimeout(2.5)
+        connection.settimeout(timeout)
         connection.connect(str(path))
         connection.sendall(request)
         with connection.makefile("rb") as reply:

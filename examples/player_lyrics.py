@@ -12,33 +12,10 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 
+from lyric_timeline import EMPTY, FORMATS, MAX_LYRIC_BYTES, parse_lrc, read_lyrics
+
 LRCLIB = "https://lrclib.net/api"
-MAX_LRC_BYTES = 128 * 1024
-MAX_REPLY_BYTES = 256 * 1024
-EMPTY = ([], [])
-
-
-def parse_lrc(text):
-    rows = []
-    offset = 0
-    for line in text.lstrip("\ufeff").splitlines():
-        if shift := re.fullmatch(r"\[offset:([+-]?\d{1,9})\]", line.strip(), re.IGNORECASE):
-            offset = int(shift[1]) / 1000
-            continue
-        stamps = list(re.finditer(r"\[(\d{1,4}):(\d{1,2}(?:\.\d{1,3})?)\]", line))
-        if stamps and stamps[0].start() == 0:
-            lyric = line[stamps[-1].end():].strip()
-            rows.extend((60 * int(stamp[1]) + float(stamp[2]), lyric) for stamp in stamps)
-    rows.sort(key=lambda row: row[0])
-    return [when + offset for when, _ in rows], [text for _, text in rows]
-
-
-def read_lrc(path):
-    with path.open("rb") as file:
-        data = file.read(MAX_LRC_BYTES + 1)
-    if len(data) > MAX_LRC_BYTES:
-        raise ValueError("LRC file exceeds 128 KiB")
-    return parse_lrc(data.decode("utf-8-sig"))
+MAX_REPLY_BYTES = 1024 * 1024
 
 
 def find_local(directory, title, artists):
@@ -49,12 +26,13 @@ def find_local(directory, title, artists):
     for name in names:
         if "/" in name or "\x00" in name:
             continue
-        try:
-            when, lines = read_lrc(directory / f"{name}.lrc")
-        except (OSError, ValueError):
-            continue
-        if when:
-            return when, lines
+        for extension in FORMATS:
+            try:
+                timeline = read_lyrics(directory / f"{name}{extension}")
+            except (OSError, ValueError):
+                continue
+            if timeline.cues:
+                return timeline
     return EMPTY
 
 
@@ -90,7 +68,7 @@ def query(path, options):
 
 def synced(record):
     if isinstance(record, dict) and isinstance(value := record.get("syncedLyrics"), str):
-        if len(value.encode()) <= MAX_LRC_BYTES and parse_lrc(value)[0]:
+        if len(value.encode()) <= MAX_LYRIC_BYTES and parse_lrc(value).cues:
             return value
     return None
 
@@ -129,7 +107,7 @@ def cached_lookup(key):
     root = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "kaleidux" / "lyrics"
     path = root / (sha256(json.dumps(key).encode()).hexdigest() + ".lrc")
     try:
-        if (cached := read_lrc(path))[0]:
+        if (cached := read_lyrics(path)).cues:
             return cached
     except (OSError, ValueError):
         pass
@@ -157,7 +135,7 @@ def cached_lookup(key):
 class Lyrics:
     def __init__(self, file, directory, fetch):
         self.directory = directory
-        self.fixed = read_lrc(file) if file else None
+        self.fixed = read_lyrics(file) if file else None
         self.workers = ThreadPoolExecutor(max_workers=1) if fetch else None
         self.current = None
         self.identity = None
@@ -174,16 +152,17 @@ class Lyrics:
             return self.fixed, None
         key = track_key(track)
         identity = track["generation"] if track else None
-        if identity != self.identity:
+        new_track = identity != self.identity
+        if new_track:
             self.identity = identity
             self.lines = EMPTY
-        if key != self.current:
+        if key != self.current or new_track:
             self.current = key
-            if key and not self.lines[0]:
+            if key and not self.lines.cues:
                 self.lines = self.recent.get(key, EMPTY)
-                if not self.lines[0]:
+                if not self.lines.cues:
                     self.lines = find_local(self.directory, track["title"], key[1])
-                if not self.lines[0] and track["title"] != key[0]:
+                if not self.lines.cues and track["title"] != key[0]:
                     self.lines = find_local(self.directory, key[0], key[1])
         error = None
         if self.pending and self.pending[2].done():
@@ -198,8 +177,8 @@ class Lyrics:
             self.recent[done] = result
             if len(self.recent) > 48:
                 self.recent.pop(next(iter(self.recent)))
-            if started_for == identity and not self.lines[0]:
+            if done == key and not self.lines.cues:
                 self.lines = result
-        if self.workers and not self.pending and key and key not in self.recent and not self.lines[0]:
+        if self.workers and not self.pending and key and key not in self.recent and not self.lines.cues:
             self.pending = key, identity, self.workers.submit(cached_lookup, key)
         return self.lines, error

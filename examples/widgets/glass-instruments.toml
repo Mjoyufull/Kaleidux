@@ -1,0 +1,41 @@
+group = "instruments"
+surface = "bottom"
+anchor = "top-right"
+size = [0.23, 0.14]
+margin = [0.025, 0.025]
+enter-ms = 280
+fps = 1
+
+[content]
+axis = "row"
+gap = 0.005
+
+[[content.items]]
+axis = "overlay"
+weight = 1
+
+[[content.items.items]]
+layer = "glass-battery|aa=4x"
+[[content.items.items]]
+layer = "text=Battery|font=Sans 14|align=center"
+padding = [0.007, 0.044]
+
+[[content.items]]
+axis = "overlay"
+weight = 1
+
+[[content.items.items]]
+layer = "glass-clock|aa=4x"
+[[content.items.items]]
+layer = "text=Hour|font=Sans 14|align=center"
+padding = [0.007, 0.044]
+
+[[content.items]]
+axis = "overlay"
+weight = 1
+
+[[content.items.items]]
+layer = "glass-meter|aa=4x|tint=#ecddff"
+[[content.items.items]]
+layer = "text=Level|font=Sans 14|align=center"
+padding = [0.007, 0.044]

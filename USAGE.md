@@ -179,6 +179,10 @@ X11 Cargo builds include the shared Wayland/EGL display stack and require Waylan
 
 ### Display Backend Selection
 
+Kaleidux tries a hardware Vulkan adapter first and probes fallback graphics
+backends when needed. Set `WGPU_BACKEND` to choose the graphics backend
+explicitly.
+
 Kaleidux uses Wayland when `WAYLAND_DISPLAY` or `WAYLAND_SOCKET` is set.
 Otherwise it uses X11 when `DISPLAY` is set. Select a backend explicitly
 with `./target/release/kaleidux-daemon --display-backend x11` or
@@ -264,6 +268,28 @@ followed by a newline. Read the response until EOF. A successful frame response
 starts with the PNG signature and contains raw PNG bytes. Errors use the
 ordinary JSON response. A first-frame request accepts `source` and `at_ns`.
 
+#### Wallpaper-derived palettes
+
+Export a still from a video, shader, or scene. Choose the palette generator
+you already use and pass it the saved PNG. Pick a new filename for another
+capture, since frame export protects existing files.
+
+```sh
+./target/release/kldctl frame --composited --max-size 1280 --file "$XDG_RUNTIME_DIR/kaleidux-palette.png"
+matugen image "$XDG_RUNTIME_DIR/kaleidux-palette.png"
+wallust run "$XDG_RUNTIME_DIR/kaleidux-palette.png"
+wal -n -i "$XDG_RUNTIME_DIR/kaleidux-palette.png"
+```
+
+Matugen can also apply an existing image through the release CLI. In
+Matugen's `[config.wallpaper]`, set `command` to the absolute path to
+`target/release/kldctl`, set `arguments = ["set"]`, and set `set = true`.
+For a snapshot used only as a palette source, keep `set = false`.
+Wallust writes its configured templates. Pywal's `-n` leaves wallpaper
+selection to Kaleidux. [Matugen configuration](https://github.com/InioX/matugen/wiki/Configuration)
+[Wallust guide](https://explosion-mental.codeberg.page/wallust/)
+[Pywal CLI source](https://github.com/dylanaraps/pywal/blob/master/pywal/__main__.py)
+
 #### Queue Navigation
 
 ```sh
@@ -344,9 +370,26 @@ present. Embedded MP4 textures loop silently through the FFmpeg executable
 at 480×270 and 15 fps. The decoder buffers only a few frames and advances
 with the visible scene. Set declared scene properties with
 `./target/release/kldctl workshop examples/scenes/workshop-sparks --property showcaption=false`.
-SceneScript, 3D meshes and the general Workshop material graph still need
-their own runtime work. The bundled bridge supports output and project
-selection, property listing and settings, and HTML volume.
+The optional offscreen Workshop renderer uses Anima for authored effect
+passes, particle presets, mesh and puppet rendering, and SceneScript. It
+runs in a separate EGL process and publishes frames through Kaleidux's
+transition and morph pipeline. Install it on `PATH` or place it beside the
+daemon for automatic discovery. Set `KLD_WORKSHOP_RENDERER` to select an
+explicit executable. Some projects require the original Wallpaper
+Engine assets. SceneScript and material compatibility varies by project.
+[Anima scene renderer](https://github.com/AkerimC/anima/tree/9272f2eb0741017e336aadfc71f819722e874722)
+
+```sh
+cargo build --locked --release --manifest-path tools/workshop-renderer/Cargo.toml
+KLD_WORKSHOP_RENDERER="$PWD/tools/workshop-renderer/target/release/kaleidux-workshop-renderer" \
+    ./target/release/kaleidux-daemon
+./target/release/kldctl workshop examples/scenes/workshop-sparks --property caption=Evening
+./target/release/kldctl web '{"caption":"Later"}'
+```
+
+The bundled GUI bridge can list projects and properties and send changes to
+the active scene. Set `KLD_WORKSHOP_RENDERER=` to select the native scene
+renderer explicitly.
 
 Put `kaleidux-wallpapers.txt` or `kaleidux advanced wallpapers.txt` inside a
 wallpaper directory to include extra sources. Write one relative or absolute
@@ -437,7 +480,7 @@ kldctl perf-snapshot
 The daemon outputs key-value metrics partitioned across subsystem categories:
 
 - `uptime_s`: Elapsed daemon runtime in seconds.
-- `memory`: Memory statistics including resident set size (`rss`) and process high-water mark (`peak`).
+- `memory`: Process RSS, its high-water mark, growth and anonymous, file and shared categories. Start the daemon with `KLD_MEMORY_PSS=1` and `--log 4` to include proportional resident and swap memory from `smaps_rollup` every ten seconds.
 - `component_cpu`: Rolling average CPU time in milliseconds spent in `renderer`, `video`, `image`, `file_disc`, and `shader` compilation.
 - `video_upload`: Subsystem timings for GPU texture uploads via CUDA (`cuda_total`, `map`, `copy`, `sync`, `convert_submit`).
 - `video`: Frame counters tracking incoming decodes (`recv`), GPU uploads (`upload`), presented frames (`present`), and frames skipped due to stale timestamps (`stale`).

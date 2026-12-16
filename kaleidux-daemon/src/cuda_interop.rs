@@ -217,7 +217,12 @@ pub struct CudaInterop {
     cu_mem_unmap: FnCuMemUnmap,
     cu_mem_address_free: FnCuMemAddressFree,
     cu_mem_release: FnCuMemRelease,
-    op_lock: parking_lot::Mutex<()>,
+    op_lock: parking_lot::Mutex<CudaOperationState>,
+}
+
+#[derive(Default)]
+struct CudaOperationState {
+    source_event: Option<std::ptr::NonNull<std::ffi::c_void>>,
 }
 
 #[derive(Clone, Copy)]
@@ -393,7 +398,7 @@ impl CudaInterop {
                 cu_mem_unmap,
                 cu_mem_address_free,
                 cu_mem_release,
-                op_lock: parking_lot::Mutex::new(()),
+                op_lock: parking_lot::Mutex::new(CudaOperationState::default()),
             })
         }
     }
@@ -745,6 +750,8 @@ impl Drop for CudaInterop {
         unsafe {
             let _ = (self.cu_ctx_set_current)(self.ctx);
             let _ = (self.cu_stream_synchronize)(self.stream);
+            self.source_events
+                .free(self.op_lock.get_mut().source_event.take());
             let _ = (self.cu_stream_destroy)(self.stream);
             (self.cu_primary_release)(self.device);
         }

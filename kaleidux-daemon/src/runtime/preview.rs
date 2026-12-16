@@ -34,7 +34,7 @@ impl PreviewState {
                             .and_then(|output| output.current_path.as_deref())
                             .is_some_and(|path| {
                                 (crate::renderer::is_shader_file(path)
-                                    || crate::scene::is_scene(path))
+                                    || crate::scene::uses_native_scene(path))
                                     && renderer.shader_wallpaper().map(std::path::Path::new)
                                         != Some(path)
                             })

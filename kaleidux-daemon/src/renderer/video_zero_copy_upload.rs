@@ -4,8 +4,6 @@ use super::video_layout::chroma_plane_extent;
 use std::time::Instant;
 use tracing::{error, info, warn};
 
-const MAX_CUDA_IN_FLIGHT_FRAMES: usize = 6;
-
 fn cuda_frame_sync_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
@@ -188,41 +186,10 @@ impl super::Renderer {
                 uv_pitch: uv_layout.row_pitch,
                 uv_offset: uv_layout.offset,
                 timeline,
-                in_flight_frames: std::collections::VecDeque::with_capacity(6),
+                failed_source: None,
                 width,
                 height,
             });
-        }
-
-        if let Some(cache) = self.cuda_textures.as_mut()
-            && let Some(timeline) = cache.timeline.as_ref()
-        {
-            match timeline.completed_value() {
-                Ok(completed) => {
-                    while cache
-                        .in_flight_frames
-                        .front()
-                        .is_some_and(|(ready, _)| *ready <= completed)
-                    {
-                        cache.in_flight_frames.pop_front();
-                    }
-                }
-                Err(error) => warn!(
-                    "[CUDA-VK] {}: timeline completion query failed: {error:#}",
-                    self.name
-                ),
-            }
-        }
-
-        if self
-            .cuda_textures
-            .as_ref()
-            .is_some_and(|cache| cache.in_flight_frames.len() >= MAX_CUDA_IN_FLIGHT_FRAMES)
-        {
-            self.ctx
-                .cuda_interop_failed
-                .store(true, std::sync::atomic::Ordering::Relaxed);
-            return false;
         }
 
         // The guard retains either GstCUDAMemory or the native decoder AVFrame.
@@ -291,18 +258,15 @@ impl super::Renderer {
                     );
                     // Pending CUDA may still reference this source. Retire it on
                     // a worker rather than blocking commands or shutdown here.
-                    cache
-                        .in_flight_frames
-                        .push_back((u64::MAX, guard.take().expect("CUDA map guard is live")));
+                    cache.failed_source = guard.take();
                     self.ctx
                         .cuda_interop_failed
                         .store(true, std::sync::atomic::Ordering::Relaxed);
                     return false;
                 }
                 cuda_sync_duration = handshake_start.elapsed().saturating_sub(cuda_copy_duration);
-                cache
-                    .in_flight_frames
-                    .push_back((ready, guard.take().expect("CUDA map guard is live")));
+                // The host confirmed CUDA's signal. Vulkan reads the copied
+                // planes, so the decoder can reuse its original surface now.
                 true
             } else {
                 if let Err(error) = ci.synchronize() {

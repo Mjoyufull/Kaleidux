@@ -28,7 +28,7 @@ pub(super) fn retire(context: Arc<WgpuContext>, cache: CudaTextureCache) {
                     return;
                 }
                 drop(cache.timeline);
-                drop(cache.in_flight_frames);
+                drop(cache.failed_source);
                 drop(cache.y_view);
                 drop(cache.uv_view);
                 drop(cache.y_texture);

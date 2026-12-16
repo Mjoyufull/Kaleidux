@@ -3,6 +3,7 @@ struct Rain {
     colour: vec3<f32>,
     alpha: f32,
     offset: vec2<f32>,
+    focus: f32,
 }
 
 fn rain_hash(p: vec2<f32>) -> f32 {
@@ -29,20 +30,22 @@ fn streaks(pixel: vec2<f32>, time: f32, width: f32, speed: f32, slant: f32) -> f
 fn bead(cell: vec2<f32>, seed: f32, stretch: f32, size: f32) -> vec4<f32> {
     let drop = cell * vec2<f32>(1.0, stretch) / size;
     let edge = length(drop);
-    let shape = 1.0 - smoothstep(0.79, 1.08, edge);
+    let shape = 1.0 - smoothstep(0.64, 1.15, edge);
     let normal = drop * sqrt(max(1.0 - dot(drop, drop) * 0.8, 0.0));
     let rim = smoothstep(0.53, 0.89, edge) * shape;
     let glint = 1.0 - smoothstep(0.08, 0.53, length(drop - vec2<f32>(-0.34, -0.46)));
-    let spec = glint * 0.85 + rim * (0.24 + 0.4 * max(drop.y, 0.0));
+    let spec = glint * 0.23 + rim * (0.10 + 0.19 * max(drop.y, 0.0));
     return vec4<f32>(normal * shape * size * (1.3 + seed), spec, shape);
 }
 
 fn rivulets(pixel: vec2<f32>, time: f32, wet: f32) -> vec4<f32> {
-    let scale = vec2<f32>(76.0, 177.0);
+    let scale = vec2<f32>(101.0, 216.0);
     let coarse = pixel / scale;
     let column = floor(coarse.x);
     let rate = rain_hash(vec2<f32>(column, 26.0));
-    let clock = time * mix(0.16, 0.73, rate) + sin(time * 1.1 + rate * 17.0) * 0.035;
+    let speed = mix(0.16, 0.66, rate);
+    let phase = time * (0.7 + rate * 0.6) + rate * 17.0;
+    let clock = time * speed + sin(phase) * 0.095 + sin(phase * 1.82) * 0.018;
     let moved = vec2<f32>(coarse.x, coarse.y - clock - rate);
     let seed = rain_hash(floor(moved));
     let local = fract(moved) - vec2<f32>(mix(0.25, 0.75, seed), mix(0.54, 0.78, rate));
@@ -84,10 +87,13 @@ fn rain_at(uv: vec2<f32>) -> Rain {
     let distant = streaks(pixel, time, 21.0, 390.0, wind * 0.62);
     let middle = streaks(pixel + vec2<f32>(9.0, 5.0), time, 36.0, 670.0, wind);
     let near = streaks(pixel + vec2<f32>(52.0, 17.0), time, 65.0, 1020.0, wind * 1.34);
-    let glass = rivulets(pixel, time, wet) + rain_specks(pixel, time, wet);
+    let surface = pixel + vec2<f32>(sin(pixel.y * 0.008 + time * 0.16) * WEATHER_GUST * 11.0, 0.0);
+    let glass = rivulets(surface, time, wet)
+        + rivulets(surface * 1.48 + vec2<f32>(36.0, 81.0), time * 0.68, wet) * 0.40
+        + rain_specks(surface, time, wet);
     let splash = streaks(vec2<f32>(pixel.x, pixel.y * -0.40), time, 33.0, 205.0, -wind)
         * smoothstep(0.70, 1.0, uv.y) * wet;
-    let light = distant * 0.17 + middle * 0.39 + near * 0.60 + glass.z * 0.75 + splash * 0.29;
+    let light = distant * 0.11 + middle * 0.27 + near * 0.41 + glass.z * 0.72 + splash * 0.23;
     let sky = 1.0 - smoothstep(0.0, 1.02, uv.y);
     let veil = (0.055 + 0.11 * sky + wet * 0.08) * RAIN_DENSITY
         + select(0.0, 0.13 + 0.14 * sky, RAIN_STORM);
@@ -96,5 +102,6 @@ fn rain_at(uv: vec2<f32>) -> Rain {
     let colour = (atmosphere * veil
         + vec3<f32>(0.62, 0.79, 0.92) * light
         + vec3<f32>(0.105, 0.18, 0.25) * glass.w * 0.21) / max(alpha, 0.01);
-    return Rain(colour, alpha, glass.xy * (0.85 + wet * 0.59));
+    let focus = smoothstep(0.06, 0.42, glass.w);
+    return Rain(colour, alpha, glass.xy * (1.25 + wet * 0.76), wet * (1.0 - focus));
 }

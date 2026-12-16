@@ -9,8 +9,8 @@ fn flake(pixel: vec2<f32>, time: f32, pitch: f32, speed: f32, radius: f32, wind:
     let fall = time * speed * mix(0.62, 1.42, seed) / pitch;
     let position = vec2<f32>(column, pixel.y / pitch - fall - seed);
     let chip = snow_hash(floor(position));
-    let wobble = sin(time * mix(0.7, 2.45, chip) + chip * 29.0) * (0.044 + 0.043 * WEATHER_GUST);
-    let flutter = sin(pixel.y * 0.025 + time * 1.2 + chip * 9.8) * WEATHER_GUST * 0.048;
+    let wobble = sin(time * mix(0.7, 2.45, chip) + seed * 29.0) * (0.044 + 0.043 * WEATHER_GUST);
+    let flutter = sin(pixel.y * 0.025 + time * 1.2 + seed * 9.8) * WEATHER_GUST * 0.048;
     let origin = vec2<f32>(mix(0.27, 0.73, chip) + wobble + flutter,
         mix(0.20, 0.80, fract(chip * 17.8)));
     let local = (fract(position) - origin) * pitch;
@@ -35,8 +35,16 @@ fn layer(uv: vec2<f32>) -> vec4<f32> {
     let veil = (select(0.038, 0.19, BLIZZARD) + WEATHER_LOAD * 0.11) * gust;
     let buildup = clamp(WEATHER_LOAD * 0.65 + smoothstep(5.0, 90.0, time)
         * select(0.15, 0.36, BLIZZARD), 0.0, 1.0);
-    let drift = 1.0 - uv.y + sin(uv.x * 16.0) * buildup * 0.012;
-    let bank = (1.0 - smoothstep(0.0, 0.075 * buildup + 0.002, drift)) * buildup * 0.69;
+    var bank = 0.0;
+    if SNOW_POOL {
+        let ground = uv.x * 11.0 - WEATHER_WIND * 0.4;
+        let low = mix(snow_hash(vec2<f32>(floor(ground), 6.0)),
+            snow_hash(vec2<f32>(floor(ground) + 1.0, 6.0)), smoothstep(0.0, 1.0, fract(ground)));
+        let powder = snow_hash(floor(p / 3.0)) * 0.002;
+        let height = buildup * (0.005 + low * low * 0.062) + powder;
+        let edge = (1.0 - uv.y) - height;
+        bank = (1.0 - smoothstep(-0.008, 0.004, edge)) * buildup * (0.38 + low * 0.36);
+    }
     let bright = p1 * 0.19 + p2 * 0.44 + p3 * 0.78 + p4 * 0.62 + bank;
     let alpha = min(0.94, veil + bright);
     let colour = mix(vec3<f32>(0.25, 0.33, 0.43), vec3<f32>(0.88, 0.95, 1.0),

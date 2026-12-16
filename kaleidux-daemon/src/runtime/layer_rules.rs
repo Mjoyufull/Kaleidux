@@ -35,7 +35,7 @@ impl MainLoopContext {
                 .get(name)
                 .and_then(|output| output.current_path.as_deref());
             let procedural = source.is_some_and(|path| {
-                crate::renderer::is_shader_file(path) || crate::scene::is_scene(path)
+                crate::renderer::is_shader_file(path) || crate::scene::uses_native_scene(path)
             });
             let key = source.filter(|_| procedural || !rules.is_empty());
             let Some(ticket) = renderer.prepare_layer_rule(key) else {

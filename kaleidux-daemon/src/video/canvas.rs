@@ -16,17 +16,24 @@ pub(super) struct CanvasPlayer {
     worker: Option<JoinHandle<()>>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum CanvasSource {
     Gif(super::gif::GifOptions),
-    Web { volume: u8 },
+    Web {
+        volume: u8,
+    },
+    Workshop {
+        volume: u8,
+        properties: Option<Arc<serde_json::Map<String, serde_json::Value>>>,
+    },
 }
 
 impl CanvasSource {
-    pub(super) fn backend(self) -> VideoBackendKind {
+    pub(super) fn backend(&self) -> VideoBackendKind {
         match self {
             Self::Gif(_) => VideoBackendKind::Gif,
             Self::Web { .. } => VideoBackendKind::Web,
+            Self::Workshop { .. } => VideoBackendKind::Workshop,
         }
     }
 }
@@ -160,20 +167,31 @@ impl CanvasPlayer {
     ) -> Result<Self> {
         let (send, receive) = mpsc::sync_channel(1);
         #[cfg(feature = "wallpaper-web")]
-        let web_volume = match kind {
-            CanvasSource::Web { volume } => volume,
+        let web_volume = match &kind {
+            CanvasSource::Web { volume } | CanvasSource::Workshop { volume, .. } => *volume,
             _ => 0,
+        };
+        #[cfg(feature = "wallpaper-web")]
+        let overrides = match &kind {
+            CanvasSource::Workshop {
+                properties: Some(properties),
+                ..
+            } => properties.as_ref().clone(),
+            _ => serde_json::Map::new(),
         };
         let control = Arc::new(Clock {
             state: Mutex::new(Playback {
                 paused: true,
                 stopped: false,
                 #[cfg(feature = "wallpaper-web")]
-                web_inputs: WebInputs::default(),
+                web_inputs: WebInputs {
+                    properties: overrides.clone(),
+                    ..Default::default()
+                },
                 #[cfg(feature = "wallpaper-web")]
                 web_buttons: [false; 2],
                 #[cfg(feature = "wallpaper-web")]
-                web_overrides: Default::default(),
+                web_overrides: overrides,
                 #[cfg(feature = "wallpaper-web")]
                 web_volume,
             }),
@@ -190,11 +208,16 @@ impl CanvasPlayer {
                     mailbox,
                     source,
                 };
+                let backend_kind = kind.backend();
                 let result = match kind {
                     CanvasSource::Gif(settings) => {
                         super::gif::decode(&path, settings, session, &mut stream)
                     }
                     CanvasSource::Web { volume } => {
+                        super::web::run(&path, session, size, fps, volume, &mut stream)
+                    }
+                    CanvasSource::Workshop { volume, properties } => {
+                        drop(properties);
                         super::web::run(&path, session, size, fps, volume, &mut stream)
                     }
                 };
@@ -205,7 +228,7 @@ impl CanvasPlayer {
                         let _ = event_sender.blocking_send(PlayerEvent {
                             source_id: stream.source.to_string(),
                             session_id: session,
-                            backend_kind: kind.backend(),
+                            backend_kind,
                             kind: PlayerEventKind::Error,
                             reason: format!("Canvas playback stopped: {error:#}"),
                         });

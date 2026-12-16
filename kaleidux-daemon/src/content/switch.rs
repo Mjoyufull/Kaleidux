@@ -91,6 +91,7 @@ pub(crate) struct ContentSwitchRequest {
     pub(crate) batch_trigger_time: Option<Instant>,
     pub(crate) shared_image_target: Option<(u32, u32)>,
     pub(crate) transition_override: Option<TransitionOverride>,
+    pub(crate) workshop_properties: Option<Arc<serde_json::Map<String, serde_json::Value>>>,
     pub(crate) log_prefix: &'static str,
 }
 
@@ -148,6 +149,7 @@ pub(crate) fn switch_wallpaper_content(
         batch_trigger_time,
         shared_image_target,
         transition_override,
+        workshop_properties,
         log_prefix,
     } = request;
     let ContentSwitchContext {
@@ -170,7 +172,7 @@ pub(crate) fn switch_wallpaper_content(
 
     // The layer compiler installs procedural sources using the selected output's
     // generation; an older media producer can keep the last wallpaper visible.
-    if crate::renderer::is_shader_file(&path) || crate::scene::is_scene(&path) {
+    if crate::renderer::is_shader_file(&path) || crate::scene::uses_native_scene(&path) {
         return;
     }
 
@@ -180,6 +182,11 @@ pub(crate) fn switch_wallpaper_content(
             speed: config.map_or(1.0, |config| config.gif_speed),
             repeat: config.is_none_or(|config| config.gif_loop),
         }))
+    } else if crate::scene::uses_workshop_renderer(&path) {
+        Some(video::CanvasSource::Workshop {
+            volume: config.map_or(0, |config| config.web_volume),
+            properties: workshop_properties,
+        })
     } else {
         video::is_web_path(&path).then_some(video::CanvasSource::Web {
             volume: config.map_or(0, |config| config.web_volume),

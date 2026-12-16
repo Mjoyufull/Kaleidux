@@ -1,4 +1,4 @@
-//! Uses a pull-based WebKit helper so paused and hidden outputs stop requesting frames.
+//! Pulls frames from HTML and Workshop helpers only while their canvas can render.
 
 use super::canvas::FrameStream;
 use anyhow::Result;
@@ -54,7 +54,7 @@ mod helper {
         stream: &mut FrameStream,
     ) -> Result<()> {
         let path = path.canonicalize()?;
-        anyhow::ensure!(path.is_file(), "HTML wallpaper must be a regular file");
+        anyhow::ensure!(path.is_file(), "Canvas wallpaper must be a regular file");
         let (width, height) = size.unwrap_or((1280, 720));
         let scale = (1920.0 / f64::from(width))
             .min(1080.0 / f64::from(height))
@@ -63,20 +63,44 @@ mod helper {
         let height = (f64::from(height) * scale).round().max(1.0) as u32;
         let fps = fps.unwrap_or(30).clamp(1, 120);
         let interval = Duration::from_secs_f64(1.0 / f64::from(fps));
-        let mut browser = Browser(
-            Command::new(std::env::var_os("KLD_WEB_PYTHON").unwrap_or_else(|| "python3".into()))
+        let workshop = crate::scene::uses_workshop_renderer(&path);
+        let mut command = if workshop {
+            let renderer =
+                crate::scene::workshop_renderer().context("Workshop renderer is unavailable")?;
+            let mut command = Command::new(renderer);
+            command
+                .arg(path)
+                .args([width.to_string(), height.to_string(), volume.to_string()]);
+            command.stderr(Stdio::inherit());
+            command
+        } else {
+            let mut command = Command::new(
+                std::env::var_os("KLD_WEB_PYTHON").unwrap_or_else(|| "python3".into()),
+            );
+            command
                 .args(["-u", "-c", include_str!("web_helper.py")])
                 .arg(path)
-                .arg(width.to_string())
-                .arg(height.to_string())
-                .arg(fps.to_string())
-                .arg(volume.to_string())
-                .arg(include_str!("web_bridge.js"))
+                .args([
+                    width.to_string(),
+                    height.to_string(),
+                    fps.to_string(),
+                    volume.to_string(),
+                ])
+                .arg(include_str!("web_bridge.js"));
+            command.stderr(Stdio::null());
+            command
+        };
+        let context = if workshop {
+            "Start the configured Workshop renderer"
+        } else {
+            "HTML playback needs Python 3, GTK 3 and WebKitGTK 4.1"
+        };
+        let mut browser = Browser(
+            command
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
                 .spawn()
-                .context("HTML playback needs Python 3, GTK 3 and WebKitGTK 4.1")?,
+                .context(context)?,
         );
         let mut input = browser
             .0
@@ -128,7 +152,7 @@ mod helper {
                     }
                 }
                 b'I' => {}
-                _ => anyhow::bail!("Invalid HTML renderer frame status"),
+                _ => anyhow::bail!("Invalid canvas renderer frame status"),
             }
             loop {
                 match stream.wait_web(interval.saturating_sub(started.elapsed()), notified_paused) {
@@ -158,7 +182,7 @@ mod helper {
         while !data.is_empty() && !stream.stopped() {
             anyhow::ensure!(
                 Instant::now() < deadline,
-                "HTML renderer did not produce a frame"
+                "Canvas renderer did not produce a frame"
             );
             // SAFETY: This call only reads and updates the live poll descriptor.
             let ready = unsafe { libc::poll(&mut descriptor, 1, 50) };

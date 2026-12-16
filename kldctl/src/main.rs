@@ -6,6 +6,7 @@
     unused_assignments,
     unused_attributes
 )]
+use anyhow::Context;
 use clap::{Parser, Subcommand};
 use kaleidux_common::{MediaPlayerAction, MediaPlayerRequest, Request, Response};
 use std::path::PathBuf;
@@ -58,6 +59,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Run a user-provided kldctl-NAME executable from PATH
+    Run {
+        name: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<std::ffi::OsString>,
+    },
+
     /// Replace this output's shader stack (no arguments clears)
     #[command(name = "shader", alias = "filter")]
     Filter {
@@ -441,6 +449,40 @@ async fn main() -> std::process::ExitCode {
 async fn run() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
+    let socket_path = cli
+        .socket
+        .or_else(|| {
+            std::env::var("KLD_SOCKET")
+                .ok()
+                .filter(|path| !path.is_empty())
+        })
+        .unwrap_or_else(|| {
+            dirs::runtime_dir()
+                .map(|dir| dir.join("kaleidux.sock").to_string_lossy().into_owned())
+                .unwrap_or_else(|| {
+                    let user = std::env::var("USER").unwrap_or_else(|_| "kaleidux".to_owned());
+                    format!("/tmp/kaleidux-{user}.sock")
+                })
+        });
+    if let Commands::Run { name, args } = &cli.command {
+        use std::os::unix::process::CommandExt;
+
+        anyhow::ensure!(
+            !name.is_empty()
+                && name.len() <= 64
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte)),
+            "Extension name must contain only ASCII letters, digits, hyphens or underscores"
+        );
+        let executable = format!("kldctl-{name}");
+        return Err(std::process::Command::new(&executable)
+            .args(args)
+            .env("KLD_SOCKET", &socket_path)
+            .exec())
+        .with_context(|| format!("Cannot run {executable}"));
+    }
+
     // Handle local commands first (don't need daemon connection)
     if let Commands::CheckConfig = &cli.command {
         // Validate configuration without connecting to daemon
@@ -712,18 +754,9 @@ async fn run() -> anyhow::Result<()> {
                 },
             },
         }),
+        Commands::Run { .. } => unreachable!("local extension dispatch"),
         Commands::PerfSnapshot => Request::PerfSnapshot,
     };
-
-    // Determine socket path (use provided or default)
-    let socket_path = cli.socket.unwrap_or_else(|| {
-        dirs::runtime_dir()
-            .map(|d| d.join("kaleidux.sock").to_string_lossy().to_string())
-            .unwrap_or_else(|| {
-                let uid = std::env::var("USER").unwrap_or_else(|_| "kaleidux".to_string());
-                format!("/tmp/kaleidux-{}.sock", uid)
-            })
-    });
 
     // Connect to daemon
     match UnixStream::connect(&socket_path).await {

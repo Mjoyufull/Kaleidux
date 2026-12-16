@@ -10,6 +10,7 @@ pub struct PreparedCommand {
     pub request: Request,
     pub(crate) transition_override: Option<TransitionOverride>,
     pub(crate) prepared_layers: Option<crate::renderer::PreparedLayers>,
+    pub(crate) workshop_properties: Option<Arc<serde_json::Map<String, serde_json::Value>>>,
     pub(super) layer_rule_ticket: Option<u64>,
     pub(super) compiled_layers: Option<super::layer_commands::CompiledLayers>,
 }
@@ -20,6 +21,7 @@ impl From<Request> for PreparedCommand {
             request,
             transition_override: None,
             prepared_layers: None,
+            workshop_properties: None,
             layer_rule_ticket: None,
             compiled_layers: None,
         }
@@ -47,6 +49,7 @@ pub(crate) fn needs_preparation(request: &Request) -> bool {
 }
 
 pub(crate) async fn prepare_command(request: Request) -> anyhow::Result<PreparedCommand> {
+    let mut workshop_properties = None;
     let request = if let Request::Workshop {
         item,
         output,
@@ -55,19 +58,25 @@ pub(crate) async fn prepare_command(request: Request) -> anyhow::Result<Prepared
     {
         let job = spawn_blocking_tracked(BackgroundWorkKind::QueueDiscovery, move || {
             let path = crate::scene::workshop_path(std::path::Path::new(&item))?;
-            let prepared = if properties.is_empty() {
-                None
+            let (prepared, overrides) = if properties.is_empty() {
+                (None, None)
+            } else if crate::scene::uses_workshop_renderer(&path) {
+                (None, Some(Arc::new(properties.into_iter().collect())))
             } else {
                 anyhow::ensure!(
                     crate::scene::is_scene(&path),
                     "Property overrides require a Workshop scene. For HTML use kldctl web."
                 );
-                Some(crate::scene::open_with_properties(&path, properties)?)
+                (
+                    Some(crate::scene::open_with_properties(&path, properties)?),
+                    None,
+                )
             };
-            Ok::<_, anyhow::Error>((path, prepared))
+            Ok::<_, anyhow::Error>((path, prepared, overrides))
         })
         .ok_or_else(|| anyhow::anyhow!("Workshop discovery is busy"))?;
-        let (path, prepared) = job.await??;
+        let (path, prepared, overrides) = job.await??;
+        workshop_properties = overrides;
         let path = path.to_string_lossy().into_owned();
         if let Some(prepared) = prepared {
             let mut command =
@@ -92,7 +101,7 @@ pub(crate) async fn prepare_command(request: Request) -> anyhow::Result<Prepared
         Request::Set { path, output }
             if !path.contains("://")
                 && (crate::renderer::is_shader_file(std::path::Path::new(&path))
-                    || crate::scene::is_scene(std::path::Path::new(&path))) =>
+                    || crate::scene::uses_native_scene(std::path::Path::new(&path))) =>
         {
             Request::LayersSet(kaleidux_common::LayerSelection {
                 output,
@@ -107,6 +116,7 @@ pub(crate) async fn prepare_command(request: Request) -> anyhow::Result<Prepared
         request => request,
     };
     let mut command = PreparedCommand::from(request);
+    command.workshop_properties = workshop_properties;
     if let Request::SetReveal { map, .. } = &command.request {
         let path = PathBuf::from(map);
         let job = spawn_blocking_tracked(BackgroundWorkKind::ImageDecode, move || {

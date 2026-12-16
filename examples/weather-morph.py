@@ -5,6 +5,7 @@ import argparse
 import json
 import math
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -94,6 +95,28 @@ def weather_inputs(condition, current, hourly):
     return {key: round(value, 1) + 0.0 for key, value in values.items()}
 
 
+def parse_location(value):
+    if isinstance(value, (tuple, list)):
+        value = " ".join(map(str, value))
+    if not isinstance(value, str):
+        raise ValueError("Use decimal latitude and longitude, or add N/S and E/W")
+    degrees = r"(\d+(?:\.\d+)?|\.\d+)\s*°?"
+    cardinal = re.fullmatch(rf"\s*{degrees}\s*([NS])\s*,?\s*{degrees}\s*([EW])\s*",
+                            value, re.IGNORECASE)
+    if cardinal:
+        lat, north, lon, east = cardinal.groups()
+        latitude = float(lat) * (-1 if north.upper() == "S" else 1)
+        longitude = float(lon) * (-1 if east.upper() == "W" else 1)
+    else:
+        try:
+            latitude, longitude = map(float, value.replace(",", " ").split())
+        except ValueError:
+            raise ValueError("Use decimal latitude and longitude, or add N/S and E/W") from None
+    if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
+        raise ValueError("Invalid latitude or longitude")
+    return latitude, longitude
+
+
 def frame_rate(value):
     if value.casefold() == "unlimited":
         return 65535
@@ -141,7 +164,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, help="Read settings from [global.weather]")
     parser.add_argument("condition", nargs="?", help="clear, clouds, drizzle, fog, rain, downpour, snow, blizzard or thunderstorm")
-    parser.add_argument("--location", nargs=2, type=float, metavar=("LAT", "LON"),
+    parser.add_argument("--location", nargs="+", metavar="COORDINATES",
                         help="Fetch live conditions from Open-Meteo")
     parser.add_argument("--source", help="Use a provider URL returning Open-Meteo weather JSON")
     parser.add_argument("--interval", type=int, default=1800, help="Seconds between live updates")
@@ -149,10 +172,11 @@ def main():
     parser.add_argument("--keep", action="store_true", help="Leave live effects active after Ctrl+C")
     parser.add_argument("--mapping", type=Path, help="TOML [conditions] table")
     parser.add_argument("--output", "-o")
+    parser.add_argument("--snow-pool", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--fps", type=frame_rate, default=30)
     try:
         config = settings(sys.argv[1:], "weather")
-        for option, default in (("fps", 30), ("interval", 1800), ("output", None)):
+        for option, default in (("fps", 30), ("interval", 1800), ("output", None), ("snow_pool", True)):
             if option in config:
                 parser.set_defaults(**{option: config.get(option, default)})
     except (OSError, ValueError) as error:
@@ -186,14 +210,23 @@ def main():
         parser.error("Choose a condition, --location LAT LON, or --source URL")
     if type(args.interval) is not int or args.interval < 1:
         parser.error("Use a positive --interval")
+    if type(args.snow_pool) is not bool:
+        parser.error("Use snow-pool = true or false")
+    if not args.snow_pool:
+        conditions = {
+            name: [layer + "|pool=false"
+                   if layer.split("|")[0] in ("snow", "blizzard") and "|pool=" not in layer
+                   else layer for layer in layers]
+            if isinstance(layers, list) and all(isinstance(layer, str) for layer in layers)
+            else layers
+            for name, layers in conditions.items()
+        }
     source = args.source
     if args.location is not None:
-        if (not isinstance(args.location, list) or len(args.location) != 2
-                or any(type(value) not in (int, float) for value in args.location)):
-            parser.error("Use a location with a latitude and longitude")
-        latitude, longitude = args.location
-        if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
-            parser.error("Invalid latitude or longitude")
+        try:
+            latitude, longitude = parse_location(args.location)
+        except ValueError as error:
+            parser.error(str(error))
         query = urlencode({
             "latitude": latitude,
             "longitude": longitude,

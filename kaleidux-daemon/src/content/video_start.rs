@@ -130,7 +130,7 @@ pub(crate) fn create_and_start_video_player(
                     };
 
                     let create_start = Instant::now();
-                    let created = if let Some(kind) = canvas {
+                    let created = if let Some(kind) = canvas.clone() {
                         video::VideoPlayer::new_canvas(
                             &path, name_arc.clone(), session_id, frame_mailbox_clone.clone(),
                             attempt_event_tx, kind, render_size, max_publish_fps,

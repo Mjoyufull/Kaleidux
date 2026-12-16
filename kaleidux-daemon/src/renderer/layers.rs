@@ -331,11 +331,18 @@ fn draw_wallpaper(
     wallpaper: &LayerPipelines,
     intermediate: bool,
 ) {
-    let mut pass = begin_pass(
-        encoder,
-        target,
-        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-    );
+    // Workshop sprite blends can leave gaps. Their base must agree with the
+    // opaque region of the wallpaper surface even when no backdrop is authored.
+    let workshop = wallpaper.source.as_deref().is_some_and(|source| {
+        let path = std::path::Path::new(source);
+        crate::scene::is_scene(path) && !source.ends_with(".kldscene.toml")
+    });
+    let clear = if workshop {
+        wgpu::Color::BLACK
+    } else {
+        wgpu::Color::TRANSPARENT
+    };
+    let mut pass = begin_pass(encoder, target, wgpu::LoadOp::Clear(clear));
     let pipelines = if intermediate && !wallpaper.wallpaper_intermediate.is_empty() {
         &wallpaper.wallpaper_intermediate
     } else {

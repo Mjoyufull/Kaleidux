@@ -1,0 +1,16 @@
+[package]
+name = "kaleidux-workshop-renderer"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+anima = { git = "https://github.com/AkerimC/anima.git", rev = "9272f2eb0741017e336aadfc71f819722e874722" }
+anyhow = "1"
+glow = "0.18"
+glutin = { version = "0.32", default-features = false, features = ["egl"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[workspace]

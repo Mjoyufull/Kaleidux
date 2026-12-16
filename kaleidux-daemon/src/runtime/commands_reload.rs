@@ -61,7 +61,7 @@ pub(super) fn apply(config: Config, ctx: CommandContext<'_>) {
                 restarts.push((name.clone(), path.clone(), kind));
             }
             if let Some(player) = ctx.video_players.get_mut(name) {
-                if player.is_web_wallpaper()
+                if player.uses_canvas_inputs()
                     && old_settings
                         .get(name)
                         .is_some_and(|old| old.web_volume != output_config.web_volume)
@@ -92,6 +92,7 @@ pub(super) fn apply(config: Config, ctx: CommandContext<'_>) {
                 batch_trigger_time: Some(ctx.loop_start),
                 shared_image_target: None,
                 transition_override: None,
+                workshop_properties: None,
                 log_prefix: "RELOAD",
             },
             ContentSwitchContext {

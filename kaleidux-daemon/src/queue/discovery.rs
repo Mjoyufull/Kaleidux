@@ -343,10 +343,10 @@ impl SmartQueue {
             crate::media_source::MediaSource::Colour(_) => return Some(ContentType::Image),
             crate::media_source::MediaSource::File(_) => {}
         }
-        if crate::renderer::is_shader_file(path) || crate::scene::is_scene(path) {
+        if crate::renderer::is_shader_file(path) || crate::scene::uses_native_scene(path) {
             return Some(ContentType::Image);
         }
-        if crate::video::is_web_path(path) {
+        if crate::video::is_web_path(path) || crate::scene::uses_workshop_renderer(path) {
             return cfg!(feature = "wallpaper-web").then_some(ContentType::Video);
         }
         super::media_probe::probe(path)

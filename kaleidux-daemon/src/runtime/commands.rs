@@ -285,6 +285,7 @@ pub(crate) async fn handle_command(
                         batch_trigger_time: Some(loop_start),
                         shared_image_target: change.shared_image_target,
                         transition_override: transition_override.clone(),
+                        workshop_properties: command.workshop_properties.clone(),
                         log_prefix: "NEXT",
                     },
                     ContentSwitchContext {
@@ -322,6 +323,7 @@ pub(crate) async fn handle_command(
                         batch_trigger_time: Some(loop_start),
                         shared_image_target: change.shared_image_target,
                         transition_override: None,
+                        workshop_properties: None,
                         log_prefix: "PREV",
                     },
                     ContentSwitchContext {

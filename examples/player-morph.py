@@ -4,8 +4,10 @@
 import argparse
 import configparser
 from bisect import bisect_right
+from math import isfinite
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import selectors
@@ -16,6 +18,8 @@ from time import monotonic
 
 
 from desktop_config import settings
+from lyric_timeline import EMPTY, read_lyrics
+from player_captions import render as captions_render
 from morph_ipc import Subscription, client_binary, exchange, socket_path
 from player_layout import in_rect, load_layout
 from player_lyrics import Lyrics
@@ -33,7 +37,7 @@ def rect_arg(value):
         raise argparse.ArgumentTypeError("Use a rectangle x,y,width,height within the output") from error
 
 
-def retro_layers(args, track, when, lines, action_prefix):
+def retro_layers(args, track, timeline, action_prefix):
     if not track:
         return []
     artist = ", ".join(track["artists"])
@@ -48,30 +52,31 @@ def retro_layers(args, track, when, lines, action_prefix):
         return ",".join(f"{value:.6f}" for value in values)
 
     def label(value, box, colour, action=None, font=None):
-        text = " ".join(value.replace("|", " ").split())[:120]
+        text = " ".join(value.replace("|", " ").split())[:240]
         if not text:
             return None
-        layer = f"text={text}|font={font or args.font}|colour={colour}|rect={box}"
+        layer = f"text={text}|font={font or args.font}|colour={colour}|rect={box}|align=center"
         return f"{layer}|action={action_prefix}{action}" if action else layer
 
     layers = []
-    if art and art.is_file() and "|" not in str(art):
+    has_art = art and art.is_file() and "|" not in str(art)
+    if has_art:
         layers.append(f"image={art.absolute()}|fit=cover|rect={rect(0, .44, .25, .48)}")
-    line = bisect_right(when, position) - 1
-    previous = lines[line - 1] if line > 0 else ""
-    current = lines[line] if line >= 0 else ""
-    upcoming = lines[line + 1] if line + 1 < len(lines) else ""
+    line, near = timeline.at(position + args.lyrics_offset)
+    text = lambda index: timeline.cues[index].text if 0 <= index < len(timeline.cues) else ""
+    previous, current, upcoming = text(line - 1) if line >= 0 else "", text(line), text(near + 1)
     toggle = None
     if playing and track["can_pause"]:
         toggle = label("Ⅱ", rect(.49, .81, .12, .13), args.colour, "pause")
     elif not playing and track["can_play"]:
         toggle = label("▶", rect(.49, .81, .12, .13), args.colour, "play")
+    text_left = .28 if has_art else 0.0
     labels = (
         label(previous, rect(0, 0, 1, .1), args.dim, font=args.lyrics_font),
-        label(current, rect(0, .11, 1, .16), args.colour, font=args.lyrics_font),
+        label(current, rect(0, .11, 1, .16), args.lyrics_colour or args.colour, font=args.lyrics_active_font or args.lyrics_font),
         label(upcoming, rect(0, .28, 1, .1), args.dim, font=args.lyrics_font),
-        label(artist, rect(.28, .44, .72, .13), args.dim),
-        label(title, rect(.28, .58, .72, .19), args.colour),
+        label(artist, rect(text_left, .44, 1 - text_left, .13), args.dim),
+        label(title, rect(text_left, .58, 1 - text_left, .19), args.colour),
         label("◀", rect(.34, .81, .12, .13), args.colour, "previous") if track["can_previous"] else None,
         toggle,
         label("▶▏", rect(.64, .81, .12, .13), args.colour, "next") if track["can_next"] else None,
@@ -79,9 +84,9 @@ def retro_layers(args, track, when, lines, action_prefix):
     return layers + [value for value in labels if value is not None]
 
 
-def glass_layers(args, track, when, lines, prefix):
+def glass_layers(args, track, timeline, prefix):
     if not track:
-        return [], [], [], []
+        return ([], [], [], []), None
     left, top, width, height = args.rect
 
     def rect(x, y, w, h):
@@ -90,12 +95,23 @@ def glass_layers(args, track, when, lines, prefix):
     def plate(name, box, action=None, absolute=False):
         bounds = ",".join(f"{value:.6f}" for value in box) if absolute else rect(*box)
         spec = f"{name}|rect={bounds}"
+        if name.startswith("glass-"):
+            if args.glass_tint:
+                spec += f"|tint={args.glass_tint}"
+            opacity = args.glass_opacity
+            if opacity is not None:
+                spec += f"|opacity={opacity}"
+            if args.glass_aa:
+                spec += "|aa=4x"
         return f"{spec}|action={prefix}{action}" if action else spec
 
-    def label(value, box, colour, font, align="left", action=None, absolute=False):
-        text = " ".join(value.replace("|", " ").split())[:120]
+    def label(value, box, colour, font, align="left", action=None, absolute=False, highlight=None):
+        text = " ".join(value.replace("|", " ").split())[:240]
         if text:
-            return plate(f"text={text}|font={font}|colour={colour}|fit=contain|align={align}", box, action, absolute)
+            spec = f"text={text}|font={font}|colour={colour}|fit=contain|align={align}"
+            if highlight:
+                spec += f"|sweep-colour={highlight}"
+            return plate(spec, box, action, absolute)
         return None
 
     layout = args.layout
@@ -129,42 +145,9 @@ def glass_layers(args, track, when, lines, prefix):
         progress.append(plate("glass-progress", rects["progress"],
                               "scrub" if track["can_seek"] else None))
 
-    captions = []
-    if lines and args.lyrics_mode != "off":
-        position = (track["position_us"] or 0) / 1_000_000
-        current = bisect_right(when, position) - 1
-        font = args.lyrics_font or args.font
-        if args.lyrics_mode == "caption":
-            rows = [(current, (.03, 0, .94, .47))]
-            plate_name, align = None, "center"
-        elif args.lyrics_mode == "focus":
-            rows = [(max(0, current), (.07, .15, .86, .20))]
-            plate_name, align = "glass-shade", "center"
-        elif args.lyrics_mode == "stack":
-            rows = [(current - 1, (.09, .048, .82, .095)),
-                    (current, (.075, .147, .85, .163)),
-                    (current + 1, (.09, .329, .82, .095))]
-            plate_name, align = "glass-lyrics", "center"
-        else:
-            rows = [(current - 2, (.05, .015, .89, .066)),
-                    (current - 1, (.05, .084, .89, .078)),
-                    (current, (.05, .163, .89, .141)),
-                    (current + 1, (.05, .312, .89, .080)),
-                    (current + 2, (.05, .396, .89, .065))]
-            plate_name, align = "glass-shade", "left"
-        if any(0 <= index < len(lines) and lines[index] for index, _ in rows):
-            if plate_name:
-                captions.append(plate(plate_name, lyric_rect, absolute=True))
-            for index, box in rows:
-                if 0 <= index < len(lines):
-                    active = index == current or (args.lyrics_mode == "focus" and current < 0)
-                    action = f"seek-{index}" if track["can_seek"] else None
-                    x, y, w, h = box
-                    box = in_rect(lyric_rect, (x, y / .47, w, h / .47))
-                    captions.append(label(lines[index], box, args.colour if active else args.dim,
-                                          emphasis(font) if active else font, align, action, absolute=True))
-    captions = [entry for entry in captions if entry]
-    return ([entry for entry in card if entry], controls, captions, progress) if args.card else ([], [], captions, [])
+    captions, sweep = captions_render(args, timeline, track, lyric_rect, label, plate, emphasis)
+    stacks = ([entry for entry in card if entry], controls, captions, progress) if args.card else ([], [], captions, [])
+    return stacks, sweep
 
 
 def desktop_font():
@@ -197,25 +180,24 @@ def player_request(socket, player, command="status", **values):
     raise ValueError("Unexpected desktop player response. Rebuild the daemon with cargo build --release.")
 
 
-def install_group(command, group, layers, order, enter):
-    reply = subprocess.run([*command, "--group", group, "--order", str(order),
-                            "--enter-ms", str(enter), "--", *layers],
-                           capture_output=True, text=True, timeout=9)
-    if reply.returncode:
-        reason = reply.stderr.strip().split("\n", 1)[0]
-        raise ValueError(f"{reason or 'Cannot update morph group'}. Check the release build or KLDCTL.")
+def install_group(socket, output, group, layers, order, enter, surface):
+    presentation = {"order": order, "enter_ms": enter}
+    if surface:
+        presentation["surface"] = {"layer": surface}
+    reply = exchange(socket, "layers_set", {
+        "stage": "morph", "layers": layers, "output": output, "group": group,
+        "presentation": presentation,
+    }, timeout=9)
+    if reply != "Ok":
+        raise ValueError("Unexpected response to player morph update")
 
 
 def show_player(args, provider, actions, state):
-    kldctl = client_binary()
-    command = [kldctl, "morph"]
-    watch = [kldctl, "morph-watch"]
-    if args.socket:
-        for invocation in (command, watch):
-            invocation.extend(("--socket", str(args.socket)))
+    watch = [client_binary(), "morph-watch"]
+    socket = args.socket or socket_path()
+    watch.extend(("--socket", str(socket)))
     if args.output:
-        for invocation in (command, watch):
-            invocation.extend(("--output", args.output))
+        watch.extend(("--output", args.output))
     groups = {args.group: (20, 240 if args.style == "glass" else 0, [])}
     if args.style == "glass":
         groups[f"{args.group}-controls"] = (21, 170, [])
@@ -223,9 +205,9 @@ def show_player(args, provider, actions, state):
         groups[f"{args.group}-progress"] = (21, 170, [])
     generation, player, track, prefix = None, None, None, ""
     last_progress = None
+    last_sweep = None
     last_playing = None
     status_error = None
-    socket = args.socket or socket_path()
     with subprocess.Popen(watch, stdout=subprocess.PIPE) as watcher, selectors.DefaultSelector() as events:
         events.register(watcher.stdout, selectors.EVENT_READ)
         try:
@@ -234,7 +216,7 @@ def show_player(args, provider, actions, state):
             player_events = None
         responses = player_events.initial if player_events else []
         # Sample periodically for players that omit some MPRIS notifications.
-        next_sample = monotonic() + 8 if player_events else 0
+        next_sample = monotonic() + 2 if player_events else 0
         if player_events:
             events.register(player_events.connection, selectors.EVENT_READ)
         pending = b""
@@ -246,15 +228,15 @@ def show_player(args, provider, actions, state):
                             state.update(response["MediaPlayer"])
                         elif "Error" in response:
                             raise ValueError(response["Error"])
-                    if not player_events or monotonic() >= next_sample:
+                    if monotonic() >= next_sample:
                         state.update(player_request(socket, args.player))
                     status_error = None
                 except (OSError, ValueError) as error:
                     if str(error) != status_error:
                         status_error = str(error)
                         print(f"player-morph: {status_error}", file=sys.stderr)
-                if responses or monotonic() >= next_sample:
-                    next_sample = monotonic() + 8
+                if monotonic() >= next_sample:
+                    next_sample = monotonic() + (2 if player_events else 0.75)
                 responses = []
                 track = state.current()
                 player = track["player"] if track else None
@@ -269,18 +251,30 @@ def show_player(args, provider, actions, state):
                     last_playing is not None and now - last_playing < args.linger
                 ) or (track and track["state"] == "playing")
                 visible_track = track if visible else None
-                (when, lines), error = provider.update(visible_track)
+                timeline, error = provider.update(visible_track)
                 if error:
                     print(f"player-morph: {error}", file=sys.stderr)
-                if args.lyrics_mode == "off":
-                    when, lines = [], []
-                stacks = glass_layers(args, visible_track, when, lines, prefix) if args.style == "glass" else (
-                    retro_layers(args, visible_track, when, lines, prefix),
-                )
+                if args.style == "glass":
+                    stacks, sweep = glass_layers(args, visible_track, timeline, prefix)
+                else:
+                    stacks, sweep = (retro_layers(args, visible_track, timeline, prefix),), None
+                previous_lyrics = groups.get(f"{args.group}-lyrics", (0, 0, []))[2]
                 for group, layers in zip(groups, stacks):
                     order, enter, previous = groups[group]
                     if previous != layers:
-                        install_group(command, group, layers, order, enter)
+                        # Replacing a cue or refreshing cover art should not
+                        # fade out all of the already visible text and controls.
+                        animate = enter if not previous else 0
+                        try:
+                            install_group(socket, args.output, group, layers, order, animate, args.surface)
+                        except ValueError as error:
+                            # A player can publish a cover that is present while
+                            # still being written, or encoded in an unknown format.
+                            if not any(layer.startswith("image=") for layer in layers):
+                                raise
+                            print(f"player-morph: {error}", file=sys.stderr)
+                            visible_layers = [layer for layer in layers if not layer.startswith("image=")]
+                            install_group(socket, args.output, group, visible_layers, order, animate, args.surface)
                         groups[group] = order, enter, layers
                 if args.style == "glass" and stacks[-1]:
                     progress = round(min(1, max(0, (track["position_us"] or 0) / track["duration_us"])), 4)
@@ -294,7 +288,31 @@ def show_player(args, provider, actions, state):
                         last_progress = generation, progress
                 else:
                     last_progress = None
-                ready = {key.fileobj for key, _ in events.select(.30 if track and track["state"] == "playing" else .75)}
+                if sweep is not None:
+                    progress = round(sweep, 3)
+                    if last_sweep != progress or previous_lyrics != stacks[2]:
+                        exchange(socket, "layer_inputs", {
+                            "group": f"{args.group}-lyrics", "output": args.output,
+                            "data": [progress, 0, 0, 0],
+                        })
+                        last_sweep = progress
+                else:
+                    last_sweep = None
+                playing = track and track["state"] == "playing"
+                timeout = .75
+                if playing:
+                    timeout = .05 if sweep is not None else .30
+                    position = (track["position_us"] or 0) / 1_000_000 + args.lyrics_offset
+                    index = bisect_right(timeline.starts, position)
+                    next_times = list(timeline.starts[index:index + 1])
+                    active, _ = timeline.at(position)
+                    if active >= 0 and (end := timeline.cues[active].end) is not None:
+                        next_times.append(end)
+                    if next_times:
+                        rate = max(.01, track.get("rate") or 1.0)
+                        timeout = min(timeout, max(.004, (min(next_times) - position) / rate - (monotonic() - now)))
+                timeout = min(timeout, max(0.0, next_sample - monotonic()))
+                ready = {key.fileobj for key, _ in events.select(timeout)}
                 if player_events and player_events.connection in ready:
                     try:
                         responses = player_events.read()
@@ -323,6 +341,7 @@ def show_player(args, provider, actions, state):
                             fraction = min(1, max(0, event["position"][0]))
                             position = round(fraction * track["duration_us"])
                             seek_position(socket, player, track, position)
+                            state.seek(position)
                         elif action == "shuffle" and track.get("shuffle") is not None:
                             player_request(socket, player, "shuffle", enabled=not track["shuffle"])
                         elif action == "repeat" and track.get("repeat") is not None:
@@ -330,8 +349,11 @@ def show_player(args, provider, actions, state):
                             player_request(socket, player, "repeat", mode=next_mode[track["repeat"]])
                         elif action.startswith("seek-") and (index := action[5:]).isascii() and index.isdecimal():
                             index = int(index)
-                            if 0 <= index < len(when):
-                                seek_position(socket, player, track, round(when[index] * 1_000_000))
+                            if 0 <= index < len(timeline.cues):
+                                seconds = max(0, timeline.cues[index].start - args.lyrics_offset)
+                                position = round(seconds * 1_000_000)
+                                seek_position(socket, player, track, position)
+                                state.seek(position)
                     except (OSError, ValueError) as error:
                         print(f"player-morph: {error}", file=sys.stderr)
         finally:
@@ -342,7 +364,7 @@ def show_player(args, provider, actions, state):
             for group, (order, _, layers) in groups.items():
                 if layers:
                     try:
-                        install_group(command, group, [], order, 0)
+                        install_group(socket, args.output, group, [], order, 0, args.surface)
                     except (OSError, ValueError, subprocess.SubprocessError):
                         pass
 
@@ -360,6 +382,8 @@ def main():
     cli.add_argument("--player")
     cli.add_argument("-o", "--output")
     cli.add_argument("--socket", type=Path)
+    cli.add_argument("--surface", choices=("bottom", "top", "overlay"),
+                     help="Place player groups on separate Wayland surfaces")
     cli.add_argument("--style", choices=("glass", "retro"), default="glass")
     cli.add_argument("--progress", action=argparse.BooleanOptionalAction, default=True,
                      help="Show the glass player's seek bar")
@@ -369,15 +393,30 @@ def main():
     cli.add_argument("--linger", type=float, default=3, help="Seconds to stay visible after playback pauses")
     cli.add_argument("--card", action=argparse.BooleanOptionalAction, default=True)
     cli.add_argument("--lyrics-rect", type=rect_arg, help="Independent glass lyric bounds x,y,width,height")
-    cli.add_argument("--lyrics-mode", choices=("scroll", "focus", "stack", "caption", "off"),
-                     default="scroll", help="Use scrolling context, one line, three centered lines, or hide lyrics")
+    cli.add_argument("--lyrics-mode", choices=("scroll", "focus", "stack", "caption", "karaoke", "off"),
+                     default="scroll", help="Select a scrolling, focused, stacked, caption or karaoke layout")
     lyric_source = cli.add_mutually_exclusive_group()
-    lyric_source.add_argument("--lyrics", type=Path, help="Timed LRC file for the current track")
-    lyric_source.add_argument("--lyrics-dir", type=Path, help="Directory of Artist - Title.lrc or Title.lrc files")
+    lyric_source.add_argument("--lyrics", type=Path, help="Timed LRC, SRT, WebVTT or TTML file")
+    lyric_source.add_argument("--lyrics-dir", type=Path, help="Directory of timed lyric files named by artist and title")
     cli.add_argument("--fetch-lyrics", action="store_true", help="Look up and cache timed lyrics from LRCLIB")
+    cli.add_argument("--remote-art", action=argparse.BooleanOptionalAction, default=False,
+                     help="Fetch HTTP artwork URLs supplied by the desktop player")
+    cli.add_argument("--glass-tint", help="Glass tint in #RRGGBB or #RRGGBBAA")
+    cli.add_argument("--glass-opacity", type=float, help="Glass material opacity multiplier from 0 to 1")
+    cli.add_argument("--glass-aa", action=argparse.BooleanOptionalAction, default=False)
     cli.add_argument("--art", type=Path, help="Override the local album art")
     cli.add_argument("--font", default=desktop_font())
     cli.add_argument("--lyrics-font", help="Use a different font for lyrics")
+    cli.add_argument("--lyrics-active-font")
+    cli.add_argument("--lyrics-colour")
+    cli.add_argument("--lyrics-dim")
+    cli.add_argument("--lyrics-align", choices=("auto", "left", "center", "right"), default="auto")
+    cli.add_argument("--lyrics-backdrop", choices=("auto", "none", "glass", "shade"), default="auto")
+    cli.add_argument("--lyrics-context", type=int, default=2)
+    cli.add_argument("--lyrics-offset", type=float, default=0.0, help="Seconds to advance lyric timing")
+    cli.add_argument("--translation", type=Path, help="Optional second timed lyric file")
+    cli.add_argument("--translation-font")
+    cli.add_argument("--translation-colour")
     cli.add_argument("--group", default="player", help="Independent name for the player morphs")
     cli.add_argument("--colour", default="#ffffff")
     cli.add_argument("--dim", default="#cedbeb")
@@ -397,7 +436,8 @@ def main():
             if action.type:
                 if isinstance(value, str):
                     value = action.type(value)
-                elif action.type is not float or type(value) not in (float, int):
+                elif not (action.type is float and type(value) in (float, int)
+                          or action.type is int and type(value) is int):
                     raise ValueError(f"Invalid player setting {name}: {value}")
             if isinstance(value, Path):
                 value = value.expanduser()
@@ -413,13 +453,23 @@ def main():
     args = cli.parse_args()
     if not 0 <= args.linger <= 3600:
         cli.error("Use a linger time between 0 and 3600 seconds")
-    if args.style == "retro" and (args.lyrics_rect is not None or not args.card or args.lyrics_mode == "caption"):
-        cli.error("Independent lyrics and caption mode require the glass player")
-    if "|" in args.font or "|" in (args.lyrics_font or ""):
+    if args.style == "retro" and (args.lyrics_rect is not None or not args.card or args.translation
+                                  or args.lyrics_mode in ("caption", "karaoke")):
+        cli.error("Independent lyrics, translation, caption and karaoke need the glass player")
+    if not 0 <= args.lyrics_context <= 4 or not isfinite(args.lyrics_offset):
+        cli.error("Use 0 to 4 context lines and a finite lyric offset")
+    if args.glass_opacity is not None and not 0 <= args.glass_opacity <= 1:
+        cli.error("Glass opacity must be in 0..1")
+    for colour in (args.glass_tint, args.colour, args.dim, args.lyrics_colour,
+                   args.lyrics_dim, args.translation_colour):
+        if colour is not None and not re.fullmatch(r"#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?", colour):
+            cli.error("Use colours in #RRGGBB or #RRGGBBAA format")
+    if any("|" in (font or "") for font in
+           (args.font, args.lyrics_font, args.lyrics_active_font, args.translation_font)):
         cli.error("The font description cannot contain |")
     if not 1 <= len(args.group) <= (55 if args.style == "glass" else 64):
         cli.error("Group name is too long for this player style")
-    for field in ("art", "lyrics", "lyrics_dir", "layout"):
+    for field in ("art", "lyrics", "lyrics_dir", "layout", "translation"):
         if value := getattr(args, field):
             setattr(args, field, value.expanduser())
     if args.lyrics and args.fetch_lyrics:
@@ -434,6 +484,7 @@ def main():
             player_request(args.socket or socket_path(), args.player, args.action)
             return 0
         args.layout = load_layout(args.layout)
+        args.translation_timeline = read_lyrics(args.translation) if args.translation else EMPTY
         if args.rect is None:
             args.rect = args.layout.bounds
         if args.lyrics_mode == "off":
@@ -441,7 +492,11 @@ def main():
         else:
             provider = Lyrics(args.lyrics, args.lyrics_dir, args.fetch_lyrics)
         with tempfile.TemporaryDirectory(prefix="kaleidux-player-") as directory:
-            show_player(args, provider, actions, PlayerState(Path(directory)))
+            state = PlayerState(Path(directory), args.remote_art)
+            try:
+                show_player(args, provider, actions, state)
+            finally:
+                state.close()
         return 0
     except KeyboardInterrupt:
         return 0

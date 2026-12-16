@@ -352,8 +352,9 @@ The examples use `target/release/kldctl` from the checkout when available.
 Pass `KLDCTL` to choose a different binary. `--fetch-lyrics` sends the track
 title, artist, album and duration to LRCLIB and caches matched timed lyrics
 under `$XDG_CACHE_HOME/kaleidux/lyrics` or `~/.cache/kaleidux/lyrics`. Use
-`--lyrics PATH` for a single LRC file. Use `--lyrics-dir DIR` for
-`Artist - Title.lrc` or `Title.lrc` files and combine it with
+`--lyrics PATH` for a timed LRC, SRT, WebVTT, or basic TTML/DFXP file up to
+256 KiB. Use `--lyrics-dir DIR` for files named `Artist - Title` or
+`Title` with one of those extensions and combine it with
 `--fetch-lyrics` to fetch tracks missing locally. [LRCLIB API](https://lrclib.net/docs)
 
 `kldctl player` prints JSON with track info, position, duration, artwork
@@ -416,11 +417,24 @@ The helper uses a named inhibitor and clears it when it exits.
 
 The glass layout shows a seek bar when duration is available. It also shows
 shuffle and repeat when the player exports those controls. Use
-`--no-progress` or `--no-extended-controls` to hide them.
+`--no-progress` or `--no-extended-controls` to hide them. On Wayland,
+`--surface bottom` gives the player independent surfaces so eligible video
+can continue its direct presentation path.
 
 ```sh
-python3 examples/player-morph.py --layout examples/widgets/player-wide.toml --fetch-lyrics
+python3 examples/player-morph.py --layout examples/widgets/player-dock.toml --fetch-lyrics
+python3 examples/player-morph.py --lyrics-mode karaoke --lyrics-offset 0.12 --fetch-lyrics
+python3 examples/player-morph.py --style retro --remote-art
 ```
+
+Use `--lyrics-backdrop glass`, `--lyrics-colour`, `--lyrics-active-font`,
+`--lyrics-align`, or `--translation PATH` to change the caption treatment.
+Karaoke uses inline LRC/WebVTT or TTML span timestamps when present and
+sweeps the line between cue times otherwise. `--lyrics-offset` advances
+captions by the requested seconds. The player keeps a private copy of
+local artwork and can fetch HTTP covers advertised by the player with
+`--remote-art`. Use `--glass-tint '#8eadd8'` and `--glass-opacity 0.7`
+to tune the glass, or put those values in `[global.player]`.
 
 Copy the TOML recipe to adjust individual card, artwork, text, transport,
 progress and lyric rectangles. `bounds` uses normalized output coordinates.
@@ -439,9 +453,39 @@ or newer.
 ./target/release/kldctl player repeat playlist
 ```
 
-Text morphs accept `fit=contain` and `align=left` or `align=center` to
+Text morphs accept `fit=contain` and `align=left`, `align=center`, or `align=right` to
 preserve glyph proportions. Image morphs also accept `fit=cover` and a
 corner `radius=0..0.5` relative to their shorter edge.
+
+## Nested widgets and smoothing
+
+A widget recipe may use `[content]` with `axis = "row"`, `"column"`, or
+`"overlay"` and nested `items`. Rows and columns distribute available space
+by `weight` after subtracting `gap`. An overlay paints children in recipe
+order in the same area. `padding = [x, y]` insets a node. A leaf supplies
+`layer` and takes its rectangle from that layout.
+
+```sh
+./target/release/kldctl widget examples/widgets/glass-instruments.toml
+./target/release/kldctl react --group instruments '{"data":[0.72,0,0,0]}'
+./target/release/kldctl morph --group demo 'pulse|aa=4x|rect=0.8,0.64,0.12,0.16'
+./target/release/kldctl shader fxaa
+```
+
+`aa=4x` evaluates a WGSL morph at four rotated subpixel positions and
+resolves coverage. It is opt-in per layer, including glass and bitmap
+morphs, and also works with single-pass WGSL wallpapers. `--glass-aa`
+applies it to the player's glass. Wallpaper FXAA is a spatial shader pass
+and is off until added to the shader stack.
+
+## Custom control commands
+
+An executable called `kldctl-NAME` on `PATH` can be run with
+`./target/release/kldctl run NAME -- ARGUMENTS`. Kaleidux passes arguments
+directly and sets `KLD_SOCKET` to the selected daemon. Extensions can call
+the same CLI, or use the JSON IPC for named morph groups, group-specific
+`react` inputs, and `morph-watch` events. The bundled Python client uses
+this protocol for live player updates.
 
 ## Weather effects
 
@@ -460,7 +504,8 @@ python3 examples/weather-morph.py clouds
 python3 examples/weather-morph.py clear
 ./target/release/kldctl shader rain-glass --fps 30
 ./target/release/kldctl shader
-python3 examples/weather-morph.py --location 51.5 -0.12
+python3 examples/weather-morph.py --location '51.5° N, 0.12° W'
+python3 examples/weather-morph.py snow --no-snow-pool
 ```
 
 `--mapping` takes a TOML file with a `[conditions]` table. Each condition
@@ -468,6 +513,9 @@ maps to an array of ordered morphs. For example `rain = ["rain", "fog"]`.
 `--location` polls every 30 minutes. The helper maps wind speed and direction
 to `wind` (-1 to 1), gusts to `gust` (0 to 1), and current and recent
 precipitation to `load` (0 to 1). Fog and clouds use humidity for `load`.
+Snow accumulates at the lower edge by default. Disable it with
+`--no-snow-pool`, `snow-pool = false` under `[global.weather]`, or
+`snow|pool=false` on a layer.
 `--source URL` accepts the same response, with only `current.weather_code`
 required. Add values to a layer string to override them. [Open-Meteo API](https://open-meteo.com/en/docs)
 

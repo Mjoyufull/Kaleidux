@@ -21,8 +21,58 @@ pub(crate) fn is_scene(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| {
-            name.ends_with(".kldscene.toml") || name.ends_with(".pkg") || name == "scene.json"
+            name.ends_with(".kldscene.toml")
+                || name.ends_with(".pkg")
+                || matches!(name, "scene.json" | "gifscene.json")
         })
+}
+
+pub(crate) fn uses_workshop_renderer(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            matches!(
+                name,
+                "scene.pkg" | "gifscene.pkg" | "scene.json" | "gifscene.json"
+            )
+        })
+        && workshop_renderer().is_some()
+}
+
+pub(crate) fn workshop_renderer() -> Option<&'static Path> {
+    if !cfg!(feature = "wallpaper-web") {
+        return None;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::OnceLock;
+
+    static RENDERER: OnceLock<Option<PathBuf>> = OnceLock::new();
+    const NAME: &str = "kaleidux-workshop-renderer";
+    let executable = |path: &PathBuf| {
+        path.metadata()
+            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+    };
+    RENDERER
+        .get_or_init(|| {
+            if let Some(path) = std::env::var_os("KLD_WORKSHOP_RENDERER") {
+                return (!path.is_empty()).then(|| PathBuf::from(path));
+            }
+            let sibling = std::env::current_exe()
+                .ok()
+                .map(|path| path.with_file_name(NAME))
+                .filter(executable);
+            sibling.or_else(|| {
+                let path = std::env::var_os("PATH")?;
+                std::env::split_paths(&path)
+                    .map(|dir| dir.join(NAME))
+                    .find(executable)
+            })
+        })
+        .as_deref()
+}
+
+pub(crate) fn uses_native_scene(path: &Path) -> bool {
+    is_scene(path) && !uses_workshop_renderer(path)
 }
 
 #[derive(Deserialize)]

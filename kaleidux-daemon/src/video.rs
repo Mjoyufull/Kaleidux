@@ -272,13 +272,16 @@ pub struct VideoPlayer {
 }
 
 impl VideoPlayer {
-    pub(crate) fn is_web_wallpaper(&self) -> bool {
-        self.backend_kind == VideoBackendKind::Web
+    pub(crate) fn uses_canvas_inputs(&self) -> bool {
+        matches!(
+            self.backend_kind,
+            VideoBackendKind::Web | VideoBackendKind::Workshop
+        )
     }
 
     pub(crate) fn apply_web_inputs(&self, _input: &kaleidux_common::LayerInputs) {
         #[cfg(feature = "wallpaper-web")]
-        if self.backend_kind == VideoBackendKind::Web
+        if self.uses_canvas_inputs()
             && let Some(canvas) = &self.canvas
         {
             canvas.apply_web_inputs(_input);
@@ -287,7 +290,7 @@ impl VideoPlayer {
 
     pub(crate) fn web_state(&self, _output: String) -> Option<kaleidux_common::WebState> {
         #[cfg(feature = "wallpaper-web")]
-        if self.is_web_wallpaper()
+        if self.uses_canvas_inputs()
             && let Some(canvas) = &self.canvas
         {
             return Some(canvas.web_state(_output));
@@ -301,7 +304,7 @@ impl VideoPlayer {
         _volume: Option<u8>,
     ) {
         #[cfg(feature = "wallpaper-web")]
-        if self.is_web_wallpaper()
+        if self.uses_canvas_inputs()
             && let Some(canvas) = &self.canvas
         {
             canvas.apply_web_state(_properties, _volume);
@@ -310,7 +313,7 @@ impl VideoPlayer {
 
     pub(crate) fn web_wheel(&self, _position: [f32; 2], _delta: f32) {
         #[cfg(feature = "wallpaper-web")]
-        if self.is_web_wallpaper()
+        if self.uses_canvas_inputs()
             && let Some(canvas) = &self.canvas
         {
             canvas.web_wheel(_position, _delta);
@@ -328,6 +331,7 @@ impl VideoPlayer {
             VideoBackendKind::Ffmpeg => "ffmpeg",
             VideoBackendKind::Gif => "gif",
             VideoBackendKind::Web => "web",
+            VideoBackendKind::Workshop => "workshop",
         }
     }
 
@@ -704,6 +708,7 @@ impl VideoPlayer {
         size: Option<(u32, u32)>,
         fps: Option<u32>,
     ) -> anyhow::Result<Self> {
+        let backend_kind = kind.backend();
         let canvas = canvas::CanvasPlayer::open(
             path.to_owned(),
             Arc::from(source_id.as_str()),
@@ -721,7 +726,7 @@ impl VideoPlayer {
             mpv: None,
             native: None,
             canvas: Some(canvas),
-            backend_kind: kind.backend(),
+            backend_kind,
             is_running: Arc::new(AtomicBool::new(false)),
             bus_watch: None,
             frame_mailbox,

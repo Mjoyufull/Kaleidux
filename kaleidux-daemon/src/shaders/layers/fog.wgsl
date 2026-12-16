@@ -22,11 +22,16 @@ fn layer(uv: vec2<f32>) -> vec4<f32> {
     let aspect = frame.size.x / max(1.0, frame.size.y);
     let p = uv * vec2<f32>(aspect, 1.0);
     let wind = WEATHER_WIND * time + WEATHER_GUST * sin(time * 0.22 + p.y * 1.6);
-    let high = drifting_bank(p * vec2<f32>(2.6, 6.0) - vec2<f32>(wind * 0.13, time * 0.007));
-    let low = drifting_bank(p * vec2<f32>(4.5, 12.5) - vec2<f32>(wind * 0.31, 3.0));
+    let drift = vec2<f32>(wind * 0.19 + time * 0.045, time * 0.023);
+    let distortion = vec2<f32>(
+        vapour_noise(p * 2.8 + drift * 0.45),
+        vapour_noise(p * 3.2 - drift * 0.68 + 8.0)) - 0.5;
+    let air = p + distortion * (0.27 + WEATHER_GUST * 0.15);
+    let high = drifting_bank(air * vec2<f32>(2.6, 5.0) - drift);
+    let low = drifting_bank(air * vec2<f32>(4.5, 10.5) - drift * 2.3 + vec2<f32>(0.0, 3.0));
     let bank = smoothstep(0.34, 0.88, uv.y + (high - 0.5) * 0.38);
-    let cloud = smoothstep(0.31, 0.78, high) * (1.0 - smoothstep(0.24, 1.04, uv.y));
-    let thickness = select(0.075 + cloud * 0.48, 0.065 + bank * (0.25 + low * 0.56), LOW_FOG)
+    let cloud = smoothstep(0.29, 0.74, high * 0.82 + low * 0.18) * (1.0 - smoothstep(0.24, 1.04, uv.y));
+    let thickness = select(0.075 + cloud * 0.40, 0.065 + bank * (0.25 + low * 0.56), LOW_FOG)
         * mix(0.88, 1.42, WEATHER_LOAD);
     let shadow = clamp(high * 0.45 + low * 0.55, 0.0, 1.0);
     let metal = mix(vec3<f32>(0.108, 0.139, 0.20), vec3<f32>(0.51, 0.60, 0.71), shadow);

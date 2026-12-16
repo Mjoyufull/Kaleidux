@@ -73,27 +73,62 @@ pub struct WgpuContext {
     pub(super) device_poll_requested: std::sync::atomic::AtomicBool,
 }
 
+async fn surface_adapter(
+    window: Arc<impl HasWindowHandle + HasDisplayHandle + Sync + Send + 'static>,
+    backends: wgpu::Backends,
+) -> anyhow::Result<(Instance, Surface<'static>, Adapter)> {
+    let instance = Instance::new(wgpu::InstanceDescriptor {
+        backends,
+        ..Default::default()
+    });
+    let surface = instance.create_surface(window)?;
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: Some(&surface),
+            force_fallback_adapter: false,
+        })
+        .await
+        .ok_or_else(|| anyhow::anyhow!("No compatible adapter for {backends:?}"))?;
+    Ok((instance, surface, adapter))
+}
+
+async fn preferred_surface_adapter(
+    window: Arc<impl HasWindowHandle + HasDisplayHandle + Sync + Send + 'static>,
+) -> anyhow::Result<(Instance, Surface<'static>, Adapter)> {
+    if let Some(backends) = wgpu::util::backend_bits_from_env() {
+        return surface_adapter(window, backends).await;
+    }
+
+    // Probe the primary backend first. Creating both surfaces eagerly loads
+    // EGL and its driver even when the Vulkan adapter is already usable.
+    let primary = surface_adapter(window.clone(), wgpu::Backends::VULKAN).await;
+    if let Ok((_, _, adapter)) = &primary
+        && adapter.get_info().device_type != wgpu::DeviceType::Cpu
+    {
+        return primary;
+    }
+    let fallback = surface_adapter(window, wgpu::Backends::all() - wgpu::Backends::VULKAN).await;
+    match (primary, fallback) {
+        (Ok(vulkan), Ok(other)) if other.2.get_info().device_type == wgpu::DeviceType::Cpu => {
+            Ok(vulkan)
+        }
+        (_, Ok(other)) => Ok(other),
+        (Ok(vulkan), Err(_)) => Ok(vulkan),
+        (Err(primary), Err(fallback)) => {
+            anyhow::bail!(
+                "Vulkan adapter unavailable ({primary:#}); fallback failed ({fallback:#})"
+            )
+        }
+    }
+}
+
 const MAX_PIPELINE_CACHE_SIZE: usize = 50;
 impl WgpuContext {
     pub async fn with_surface(
         window: Arc<impl HasWindowHandle + HasDisplayHandle + Sync + Send + 'static>,
     ) -> anyhow::Result<(Arc<Self>, Surface<'static>)> {
-        let instance = Instance::new(wgpu::InstanceDescriptor {
-            // WGPU prefers primary backends, including Vulkan, but must still
-            // discover GLES when the machine has no usable Vulkan adapter.
-            backends: wgpu::util::backend_bits_from_env().unwrap_or(wgpu::Backends::all()),
-            ..Default::default()
-        });
-        let compatible_surface = instance.create_surface(window)?;
-
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: Some(&compatible_surface), // Restore this - required for presentation support
-                force_fallback_adapter: false,
-            })
-            .await
-            .ok_or_else(|| anyhow::anyhow!("Failed to find a suitable GPU adapter"))?;
+        let (instance, compatible_surface, adapter) = preferred_surface_adapter(window).await?;
 
         info!(
             "WGPU picked adapter: {:?} with backend: {:?}",

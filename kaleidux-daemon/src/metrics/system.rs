@@ -8,6 +8,7 @@ pub(crate) struct RssBreakdown {
     pub(crate) file: Option<f64>,
     pub(crate) shared: Option<f64>,
     pub(crate) kernel_peak: Option<f64>,
+    pub(crate) pss: Option<[Option<f64>; 5]>,
 }
 
 #[derive(Clone, Copy)]
@@ -132,7 +133,7 @@ impl PerformanceMetrics {
             .copied()
             .find(|sample| now.time.duration_since(sample.time) <= Duration::from_secs(65))
             .unwrap_or(now);
-        format!(
+        let mut report = format!(
             "current={} peak={} since_first={} last_sample={} recent={} anon={} file={} shmem={}",
             amount(Some(now.rss)),
             amount(Some(samples.peak)),
@@ -142,7 +143,20 @@ impl PerformanceMetrics {
             amount(now.breakdown.anonymous),
             amount(now.breakdown.file),
             amount(now.breakdown.shared)
-        )
+        );
+        if let Some([total, anonymous, file, shared, swap]) = now.breakdown.pss {
+            use std::fmt::Write;
+            let _ = write!(
+                report,
+                " pss={} pss_anon={} pss_file={} pss_shmem={} swap_pss={}",
+                amount(total),
+                amount(anonymous),
+                amount(file),
+                amount(shared),
+                amount(swap)
+            );
+        }
+        report
     }
 
     pub fn record_startup_start(&self) {

@@ -99,7 +99,9 @@ impl ContentType {
     }
 
     fn supported_at(self, path: &std::path::Path) -> bool {
-        self.supported() || (cfg!(feature = "wallpaper-web") && crate::video::is_web_path(path))
+        self.supported()
+            || (cfg!(feature = "wallpaper-web") && crate::video::is_web_path(path))
+            || crate::scene::uses_workshop_renderer(path)
     }
 
     fn other(self) -> Self {

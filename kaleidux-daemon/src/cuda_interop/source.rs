@@ -1,5 +1,6 @@
-use super::{CUDA_SUCCESS, CUcontext, CUresult, CUstream, CudaInterop, cuda_err};
+use super::{CUDA_SUCCESS, CUresult, CUstream, CudaInterop, cuda_err};
 use crate::video::{NativeCudaFrame, VideoFrame, VideoFrameStorage};
+use std::ptr::NonNull;
 use std::sync::Arc;
 use tracing::error;
 
@@ -28,6 +29,13 @@ impl SourceEventFns {
             })
         }
     }
+
+    pub(super) fn free(&self, event: Option<NonNull<std::ffi::c_void>>) {
+        if let Some(event) = event {
+            // SAFETY: The parent owns this event and has made its context current.
+            unsafe { (self.destroy)(event.as_ptr()) };
+        }
+    }
 }
 
 impl CudaInterop {
@@ -41,34 +49,31 @@ impl CudaInterop {
         if frame.context == 0 || frame.context != self.ctx as usize {
             return Err("NVDEC source does not match the renderer CUDA primary context".into());
         }
-        let _guard = self.op_lock.lock();
-        let mut event = std::ptr::null_mut();
-        // SAFETY: the source guard retains the frame and its CUDA device/stream.
-        // CUDA permits an event dependency between streams in different contexts.
+        let mut state = self.op_lock.lock();
+        self.push_context()?;
+        // SAFETY: both streams and the lazily allocated event have this
+        // primary context. The lock keeps record and wait paired. Previously
+        // enqueued waits keep the event state captured at their own call.
         unsafe {
-            let result = (self.cu_ctx_set_current)(frame.context as CUcontext);
+            let event = if let Some(event) = state.source_event {
+                event
+            } else {
+                let mut event = std::ptr::null_mut();
+                let result = (self.source_events.create)(&mut event, 2); // DISABLE_TIMING
+                if result != CUDA_SUCCESS {
+                    return Err(cuda_err("cuEventCreate(source)", result));
+                }
+                let event = NonNull::new(event).ok_or("CUDA returned an empty producer event")?;
+                state.source_event = Some(event);
+                event
+            };
+            let result = (self.source_events.record)(event.as_ptr(), frame.stream as CUstream);
             if result != CUDA_SUCCESS {
-                return Err(cuda_err("cuCtxSetCurrent(source)", result));
+                return Err(cuda_err("cuEventRecord(source)", result));
             }
-            let created = (self.source_events.create)(&mut event, 2); // DISABLE_TIMING
-            let recorded = if created == CUDA_SUCCESS {
-                (self.source_events.record)(event, frame.stream as CUstream)
-            } else {
-                created
-            };
-            let restored = self.push_context();
-            let waited = if recorded == CUDA_SUCCESS && restored.is_ok() {
-                (self.source_events.wait)(self.stream, event, 0)
-            } else {
-                recorded
-            };
-            if !event.is_null() {
-                // Destruction defers freeing a recorded event until pending waits finish.
-                (self.source_events.destroy)(event);
-            }
-            restored?;
-            if waited != CUDA_SUCCESS {
-                return Err(cuda_err("CUDA producer event", waited));
+            let result = (self.source_events.wait)(self.stream, event.as_ptr(), 0);
+            if result != CUDA_SUCCESS {
+                return Err(cuda_err("cuStreamWaitEvent(source)", result));
             }
         }
         Ok(())

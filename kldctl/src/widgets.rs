@@ -21,6 +21,7 @@ struct Widget {
     variables: BTreeMap<String, String>,
     output: Option<String>,
     layout: Option<String>,
+    content: Option<Node>,
     bounds: Option<[f32; 4]>,
     anchor: Option<Anchor>,
     size: Option<[f32; 2]>,
@@ -58,6 +59,113 @@ enum Anchor {
 enum Fps {
     Rate(u16),
     Display(String),
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Axis {
+    Row,
+    Column,
+    Overlay,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Node {
+    layer: Option<String>,
+    axis: Option<Axis>,
+    weight: Option<f32>,
+    padding: Option<[f32; 2]>,
+    gap: Option<f32>,
+    #[serde(default)]
+    items: Vec<Node>,
+}
+
+impl Node {
+    fn place(
+        &self,
+        mut bounds: [f32; 4],
+        depth: usize,
+        variables: &BTreeMap<String, String>,
+        layers: &mut Vec<String>,
+    ) -> Result<()> {
+        ensure!(depth < 8, "Widget layout can nest up to eight levels");
+        if let Some(padding) = self.padding {
+            for axis in 0..2 {
+                ensure!(
+                    (0.0..bounds[axis + 2] / 2.0).contains(&padding[axis]),
+                    "Widget padding must fit inside its container"
+                );
+                bounds[axis] += padding[axis];
+                bounds[axis + 2] -= padding[axis] * 2.0;
+            }
+        }
+
+        if let Some(spec) = &self.layer {
+            ensure!(
+                self.items.is_empty() && self.axis.is_none() && self.gap.is_none(),
+                "Widget leaf accepts a layer, padding and weight"
+            );
+            ensure!(
+                layers.len() < kaleidux_common::MAX_MORPHS_PER_OUTPUT,
+                "Widget has too many layers"
+            );
+            let spec = expand(spec, variables)?;
+            ensure!(
+                !spec
+                    .split('|')
+                    .skip(1)
+                    .any(|option| option.starts_with("rect=")),
+                "Nested widget layers get their rectangle from the layout"
+            );
+            let [x, y, width, height] = bounds;
+            layers.push(format!("{spec}|rect={x:.8},{y:.8},{width:.8},{height:.8}"));
+            return Ok(());
+        }
+
+        let axis = self.axis.context("Widget container needs an axis")?;
+        ensure!(!self.items.is_empty(), "Widget container has no items");
+        let dimension = match axis {
+            Axis::Row => 0,
+            Axis::Column => 1,
+            Axis::Overlay => {
+                ensure!(self.gap.is_none(), "Widget overlay has no gap");
+                for item in &self.items {
+                    ensure!(
+                        item.weight.is_none(),
+                        "Widget overlay items have no weights"
+                    );
+                    item.place(bounds, depth + 1, variables, layers)?;
+                }
+                return Ok(());
+            }
+        };
+        let gap = self.gap.unwrap_or(0.0);
+        let available = bounds[dimension + 2] - gap * (self.items.len() - 1) as f32;
+        ensure!(
+            gap.is_finite() && gap >= 0.0 && available > 0.0,
+            "Widget gap does not fit"
+        );
+        let mut total = 0.0;
+        for item in &self.items {
+            let weight = item.weight.unwrap_or(1.0);
+            ensure!(
+                (0.001..=1000.0).contains(&weight),
+                "Widget weight must be in 0.001..=1000"
+            );
+            total += weight;
+        }
+        let mut origin = bounds[dimension];
+        for item in &self.items {
+            let extent = available * item.weight.unwrap_or(1.0) / total;
+            let mut child = bounds;
+            child[dimension] = origin;
+            child[dimension + 2] = extent;
+            item.place(child, depth + 1, variables, layers)?;
+            origin += extent + gap;
+        }
+        Ok(())
+    }
 }
 
 impl Widget {
@@ -140,6 +248,26 @@ pub(crate) fn request(
     };
     let names = if clear {
         Vec::new()
+    } else if let Some(content) = &recipe.content {
+        ensure!(
+            recipe.layers.is_empty() && recipe.layout.is_none() && recipe.gap == 0.0,
+            "Use content with nested layout or layers with flat layout"
+        );
+        ensure!(content.weight.is_none(), "The root widget has no weight");
+        let bounds = recipe.bounds()?;
+        let [x, y, width, height] = bounds;
+        ensure!(
+            (0.0..1.0).contains(&x)
+                && (0.0..1.0).contains(&y)
+                && width > 0.0
+                && height > 0.0
+                && x + width <= 1.0
+                && y + height <= 1.0,
+            "Widget bounds must fit inside the output"
+        );
+        let mut layers = Vec::new();
+        content.place(bounds, 0, &recipe.variables, &mut layers)?;
+        layers
     } else {
         ensure!(!recipe.layers.is_empty(), "Widget recipe has no layers");
         recipe
@@ -167,7 +295,9 @@ pub(crate) fn request(
                 keyboard: recipe.keyboard,
             }),
         };
-        if !clear && (recipe.layout.is_some() || recipe.anchor.is_some() || recipe.bounds.is_some())
+        if !clear
+            && recipe.content.is_none()
+            && (recipe.layout.is_some() || recipe.anchor.is_some() || recipe.bounds.is_some())
         {
             let bounds = recipe.bounds()?;
             selection.layout = Some(MorphLayout {

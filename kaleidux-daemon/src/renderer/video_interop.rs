@@ -181,12 +181,6 @@ impl CudaVulkanTimeline {
         .map_err(|error| anyhow::anyhow!("waiting on CUDA-ready timeline: {error:?}"))
     }
 
-    pub(super) fn completed_value(&self) -> anyhow::Result<u64> {
-        // SAFETY: semaphore is a live timeline object on this device.
-        unsafe { self.device.get_semaphore_counter_value(self.semaphore) }
-            .map_err(|error| anyhow::anyhow!("querying CUDA/Vulkan timeline: {error:?}"))
-    }
-
     // Destruction is deferred with the owning texture cache until Vulkan reads
     // and CUDA copies complete; there is no global device-idle wait.
 }

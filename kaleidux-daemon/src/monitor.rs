@@ -125,6 +125,7 @@ impl SystemMonitor {
             warn!("[MONITOR] No supported GPU detected for monitoring.");
         }
 
+        let detailed_pss = std::env::var_os("KLD_MEMORY_PSS").is_some_and(|value| value == "1");
         loop {
             interval.tick().await;
 
@@ -160,7 +161,7 @@ impl SystemMonitor {
                     {
                         m.record_memory_usage(
                             process.memory() as f64 / 1_048_576.0,
-                            rss_breakdown(),
+                            rss_breakdown(detailed_pss),
                         );
                     }
                 }
@@ -214,21 +215,27 @@ impl SystemMonitor {
     }
 }
 
-fn rss_breakdown() -> crate::metrics::RssBreakdown {
+fn rss_breakdown(detailed_pss: bool) -> crate::metrics::RssBreakdown {
     let mut rss = crate::metrics::RssBreakdown::default();
     if let Ok(status) = fs::read_to_string("/proc/self/status") {
-        for (key, destination) in [
-            ("RssAnon:", &mut rss.anonymous),
-            ("RssFile:", &mut rss.file),
-            ("RssShmem:", &mut rss.shared),
-            ("VmHWM:", &mut rss.kernel_peak),
-        ] {
-            *destination = status.lines().find_map(|line| {
-                let mut fields = line.strip_prefix(key)?.split_ascii_whitespace();
-                let value = fields.next()?.parse::<u64>().ok()?;
-                (fields.next()? == "kB").then_some(value as f64 / 1024.0)
-            });
-        }
+        rss.anonymous = kib_field(&status, "RssAnon:");
+        rss.file = kib_field(&status, "RssFile:");
+        rss.shared = kib_field(&status, "RssShmem:");
+        rss.kernel_peak = kib_field(&status, "VmHWM:");
+    }
+    if detailed_pss && let Ok(rollup) = fs::read_to_string("/proc/self/smaps_rollup") {
+        rss.pss = Some(
+            ["Pss:", "Pss_Anon:", "Pss_File:", "Pss_Shmem:", "SwapPss:"]
+                .map(|key| kib_field(&rollup, key)),
+        );
     }
     rss
+}
+
+fn kib_field(status: &str, key: &str) -> Option<f64> {
+    status.lines().find_map(|line| {
+        let mut fields = line.strip_prefix(key)?.split_ascii_whitespace();
+        let value = fields.next()?.parse::<u64>().ok()?;
+        (fields.next()? == "kB").then_some(value as f64 / 1024.0)
+    })
 }

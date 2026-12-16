@@ -416,6 +416,7 @@ impl MainLoopContext {
                     batch_trigger_time: Some(loop_start),
                     shared_image_target: None,
                     transition_override: None,
+                    workshop_properties: None,
                     log_prefix: "STARTUP-RETRY",
                 },
                 ContentSwitchContext {

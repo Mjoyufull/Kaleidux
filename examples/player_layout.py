@@ -82,7 +82,7 @@ def load_layout(path):
         recipe = table("player layout", tomllib.loads(data.decode()),
                        {"bounds", "card-style", "artwork", "rectangles", "without-artwork", "transport"})
     bounds = rectangle(recipe.get("bounds", DEFAULT_BOUNDS), "bounds")
-    style = recipe.get("card-style", "shade")
+    style = recipe.get("card-style", "glass")
     if not isinstance(style, str) or style not in CARD_STYLES:
         raise ValueError("card-style must be shade, glass or none")
     artwork = recipe.get("artwork", True)
