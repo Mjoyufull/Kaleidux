@@ -176,9 +176,10 @@ def main():
     parser.add_argument("--fps", type=frame_rate, default=30)
     try:
         config = settings(sys.argv[1:], "weather")
-        for option, default in (("fps", 30), ("interval", 1800), ("output", None), ("snow_pool", True)):
-            if option in config:
-                parser.set_defaults(**{option: config.get(option, default)})
+        for option in ("fps", "interval", "output", "snow_pool"):
+            key = option.replace("_", "-")
+            if key in config:
+                parser.set_defaults(**{option: config[key]})
     except (OSError, ValueError) as error:
         parser.error(str(error))
     args = parser.parse_args()
