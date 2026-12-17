@@ -1,0 +1,15 @@
+{
+  "renderpass": [
+    {
+      "type": "image",
+      "name": "Image",
+      "code": "void mainImage(out vec4 c, in vec2 xy) {\n    vec2 uv = xy / iResolution.xy;\n    float x = floor(uv.x * 48.0) / 48.0;\n    float level = texture(iChannel0, vec2(x, 0.25)).r;\n    float wave = texture(iChannel0, vec2(uv.x, 0.75)).r - 0.5;\n    float edge = abs(uv.y - 0.5);\n    float column = 1.0 - smoothstep(0.29, 0.43, abs(fract(uv.x * 48.0) - 0.5));\n    float bars = column * (1.0 - smoothstep(0.01 + level * 0.35, 0.025 + level * 0.35, edge));\n    float line = 1.0 - smoothstep(0.003, 0.012, abs(uv.y - 0.5 - wave * 0.3));\n    vec3 sky = mix(vec3(0.016, 0.028, 0.08), vec3(0.10, 0.032, 0.12), uv.x);\n    c = vec4(sky + bars * vec3(0.20, 0.38, 0.74) + line * vec3(0.32, 0.58, 0.69), 1.0);\n}",
+      "inputs": [
+        {
+          "channel": 0,
+          "ctype": "music"
+        }
+      ]
+    }
+  ]
+}

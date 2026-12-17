@@ -1,0 +1,11 @@
+{
+  "title": "Sparks",
+  "type": "scene",
+  "file": "scene.json",
+  "general": {
+    "properties": {
+      "caption": { "type": "text", "value": "Sparks" },
+      "showcaption": { "type": "bool", "value": true }
+    }
+  }
+}

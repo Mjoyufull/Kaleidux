@@ -1,0 +1,25 @@
+[package]
+name = "kaleidux-still"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Static Wayland wallpapers with shared-memory buffers"
+
+[dependencies]
+anyhow = "1.0"
+clap.workspace = true
+fast_image_resize = "6"
+image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png", "qoi", "webp"] }
+rustix = { version = "1", features = ["fs"] }
+smithay-client-toolkit = { version = "0.20", default-features = false }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
+
+[lints]
+workspace = true

@@ -1,0 +1,12 @@
+group = "level"
+surface = "bottom"
+anchor = "bottom-left"
+size = [0.22, 0.045]
+margin = [0.024, 0.035]
+layout = "row"
+gap = 0.008
+layers = ["text=${title}|font=${font}|align=left", "level.wgsl"]
+
+[variables]
+title = "Level"
+font = "Sans Medium 18"
