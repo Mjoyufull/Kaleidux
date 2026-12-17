@@ -68,6 +68,8 @@ pub struct OutputConfig {
     pub web_volume: u8,
     #[serde(default)]
     pub web_interactive: bool,
+    #[serde(default = "default_canvas_max_size")]
+    pub canvas_max_size: [u32; 2],
     #[serde(default)]
     pub sorting: SortingStrategy,
     #[serde(default = "default_layer")]
@@ -204,6 +206,8 @@ pub struct GlobalConfig {
     pub volume: Option<u8>,
     pub web_volume: Option<u8>,
     pub web_interactive: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_canvas_max_size")]
+    pub canvas_max_size: Option<[u32; 2]>,
     pub script_path: Option<PathBuf>,
     pub sorting: Option<SortingStrategy>,
     /// How often to tick Rhai scripts (in seconds), default 1
@@ -220,6 +224,23 @@ pub struct GlobalConfig {
     pub long_video_excerpts: Option<bool>,
     pub margin: Option<[u32; 4]>,
     pub tile: Option<bool>,
+}
+
+pub(crate) fn default_canvas_max_size() -> [u32; 2] {
+    [1920, 1080]
+}
+
+fn deserialize_canvas_max_size<'de, D>(deserializer: D) -> Result<Option<[u32; 2]>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let size = <Option<[u32; 2]>>::deserialize(deserializer)?;
+    if size.is_some_and(|size| size.iter().any(|axis| !(1..=4096).contains(axis))) {
+        return Err(serde::de::Error::custom(
+            "canvas-max-size dimensions must be in 1..=4096",
+        ));
+    }
+    Ok(size)
 }
 
 fn default_script_tick_interval() -> u64 {
@@ -262,6 +283,7 @@ impl Default for GlobalConfig {
             volume: None,
             web_volume: None,
             web_interactive: None,
+            canvas_max_size: None,
             script_path: None,
             sorting: None,
             script_tick_interval: default_script_tick_interval(),
@@ -297,6 +319,8 @@ pub struct PartialOutputConfig {
     pub volume: Option<u8>,
     pub web_volume: Option<u8>,
     pub web_interactive: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_canvas_max_size")]
+    pub canvas_max_size: Option<[u32; 2]>,
     pub sorting: Option<SortingStrategy>,
     pub layer: Option<Layer>,
     pub default_playlist: Option<String>,
@@ -521,6 +545,7 @@ impl Config {
             volume: self.global.volume,
             web_volume: self.global.web_volume,
             web_interactive: self.global.web_interactive,
+            canvas_max_size: self.global.canvas_max_size,
             sorting: self.global.sorting,
             layer: None,
             default_playlist: self.global.default_playlist.clone(),
@@ -594,6 +619,7 @@ impl PartialOutputConfig {
         }
         self.web_volume = other.web_volume.or(self.web_volume);
         self.web_interactive = other.web_interactive.or(self.web_interactive);
+        self.canvas_max_size = other.canvas_max_size.or(self.canvas_max_size);
         if other.sorting.is_some() {
             self.sorting = other.sorting;
         }
@@ -636,6 +662,7 @@ impl PartialOutputConfig {
             volume: self.volume.unwrap_or(100),
             web_volume: self.web_volume.unwrap_or(0).min(100),
             web_interactive: self.web_interactive.unwrap_or(false),
+            canvas_max_size: self.canvas_max_size.unwrap_or_else(default_canvas_max_size),
             sorting: self.sorting.unwrap_or_default(),
             layer: self.layer.unwrap_or_default(),
             default_playlist: self.default_playlist,

@@ -83,6 +83,13 @@ fn configured_max_publish_fps(profile: VideoFpsProfile) -> Option<u32> {
     Some(fps.min(MAX_CONFIGURED_MAX_PUBLISH_FPS))
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ContentLoadMode {
+    Normal,
+    Startup,
+    NetworkRecovery,
+}
+
 pub(crate) struct ContentSwitchRequest {
     pub(crate) name: String,
     pub(crate) path: PathBuf,
@@ -92,6 +99,7 @@ pub(crate) struct ContentSwitchRequest {
     pub(crate) shared_image_target: Option<(u32, u32)>,
     pub(crate) transition_override: Option<TransitionOverride>,
     pub(crate) workshop_properties: Option<Arc<serde_json::Map<String, serde_json::Value>>>,
+    pub(crate) network_recovery: bool,
     pub(crate) log_prefix: &'static str,
 }
 
@@ -150,6 +158,7 @@ pub(crate) fn switch_wallpaper_content(
         shared_image_target,
         transition_override,
         workshop_properties,
+        network_recovery,
         log_prefix,
     } = request;
     let ContentSwitchContext {
@@ -185,11 +194,17 @@ pub(crate) fn switch_wallpaper_content(
     } else if crate::scene::uses_workshop_renderer(&path) {
         Some(video::CanvasSource::Workshop {
             volume: config.map_or(0, |config| config.web_volume),
+            max_size: config.map_or_else(crate::orchestration::default_canvas_max_size, |config| {
+                config.canvas_max_size
+            }),
             properties: workshop_properties,
         })
     } else {
         video::is_web_path(&path).then_some(video::CanvasSource::Web {
             volume: config.map_or(0, |config| config.web_volume),
+            max_size: config.map_or_else(crate::orchestration::default_canvas_max_size, |config| {
+                config.canvas_max_size
+            }),
         })
     };
     let content_type = if canvas.is_some() {
@@ -538,6 +553,7 @@ pub(crate) fn switch_wallpaper_content(
             });
         create_and_start_video_player(
             VideoPlayerStartRequest {
+                network_recovery,
                 path: path.clone(),
                 canvas,
                 playlist_blacklist,

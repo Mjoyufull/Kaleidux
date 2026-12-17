@@ -1,7 +1,7 @@
 //! Bounds imported surfaces and retires evictions after serialized queue completion.
 
 use super::{CachedSource, NativeDmaBufInterop, import, retirement};
-use crate::video::NativeDmaBufNv12;
+use crate::video::NativeDmaBufFrame;
 use ash::vk;
 use std::sync::atomic::Ordering;
 
@@ -35,7 +35,7 @@ impl NativeDmaBufInterop {
 
     pub(super) fn import_cached_source(
         &self,
-        descriptor: &NativeDmaBufNv12,
+        descriptor: &NativeDmaBufFrame,
         width: u32,
         height: u32,
     ) -> anyhow::Result<CachedSource> {
@@ -52,6 +52,7 @@ impl NativeDmaBufInterop {
             imported,
             last_used: self.source_sequence,
             staging_destinations: None,
+            staging_bind_group: None,
             command_buffer,
             fence,
             acquire_semaphore,

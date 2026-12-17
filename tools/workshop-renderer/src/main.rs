@@ -14,6 +14,8 @@ mod egl;
 struct Inputs {
     pointer: Option<[f32; 4]>,
     pointer_active: Option<bool>,
+    #[serde(default)]
+    pointer_edges: Vec<[f32; 4]>,
     audio: Option<Vec<f32>>,
     volume: Option<u8>,
     #[serde(default)]
@@ -31,7 +33,7 @@ fn main() -> Result<()> {
     let height = height.to_str().context("Missing height")?.parse::<i32>()?;
     let volume = volume.to_str().context("Missing volume")?.parse::<u8>()?;
     ensure!(
-        (1..=1920).contains(&width) && (1..=1080).contains(&height),
+        (1..=4096).contains(&width) && (1..=4096).contains(&height),
         "Invalid scene canvas size"
     );
     let root = path.parent().context("Missing scene directory")?;
@@ -131,6 +133,7 @@ fn serve(
             "Invalid scene request length"
         );
         line.pop();
+        let mut pointer_edges = Vec::new();
         match line.as_slice() {
             b"P" | b"C" => {
                 playing = line == b"C";
@@ -141,7 +144,8 @@ fn serve(
             }
             b"R" => {}
             json => {
-                let signals: Inputs = serde_json::from_slice(json)?;
+                let mut signals: Inputs = serde_json::from_slice(json)?;
+                pointer_edges = std::mem::take(&mut signals.pointer_edges);
                 apply_inputs(scene, &mut frame, signals);
                 active = true;
             }
@@ -161,13 +165,18 @@ fn serve(
         frame.time += frame.delta;
         frame.paused = !playing;
         last_tick = now;
-        // SAFETY: The helper owns the current EGL context and the sized RGBA buffer.
-        unsafe {
-            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
-            gl.viewport(0, 0, width, height);
-            gl.clear_color(0.0, 0.0, 0.0, 1.0);
-            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
+        if !pointer_edges.is_empty() {
+            let current = (frame.mouse, frame.mouse_down, frame.delta);
+            frame.delta = 0.0;
+            for [x, y, button, _] in pointer_edges {
+                frame.mouse = [x * width as f32, y * height as f32];
+                frame.mouse_down = button > 0.5;
+                clear_canvas(gl, width, height);
+                scene.render(gl, &frame)?;
+            }
+            (frame.mouse, frame.mouse_down, frame.delta) = current;
         }
+        clear_canvas(gl, width, height);
         active = scene.render(gl, &frame)?;
         // SAFETY: The current default framebuffer and readback buffer match these dimensions.
         unsafe {
@@ -194,6 +203,16 @@ fn serve(
     }
 }
 
+fn clear_canvas(gl: &glow::Context, width: i32, height: i32) {
+    // SAFETY: The helper owns the current EGL context and the sized framebuffer.
+    unsafe {
+        gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+        gl.viewport(0, 0, width, height);
+        gl.clear_color(0.0, 0.0, 0.0, 1.0);
+        gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
+    }
+}
+
 fn apply_inputs(scene: &mut SceneRenderer, frame: &mut FrameInfo, signals: Inputs) {
     if let Some([x, y, button, _]) = signals.pointer {
         frame.mouse = [x * frame.width as f32, y * frame.height as f32];
@@ -204,6 +223,7 @@ fn apply_inputs(scene: &mut SceneRenderer, frame: &mut FrameInfo, signals: Input
         frame.mouse_down = false;
     }
     if let Some(audio) = signals.audio {
+        frame.spectrum.fill(0.0);
         for (band, value) in frame.spectrum.iter_mut().zip(audio) {
             *band = value.clamp(0.0, 1.0);
         }

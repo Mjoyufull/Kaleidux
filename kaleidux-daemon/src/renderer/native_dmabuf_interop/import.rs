@@ -1,4 +1,4 @@
-use crate::video::NativeDmaBufNv12;
+use crate::video::NativeDmaBufFrame;
 use ash::vk;
 use std::hash::{Hash, Hasher};
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -10,6 +10,8 @@ const fn drm_fourcc(a: u8, b: u8, c: u8, d: u8) -> u32 {
 const DRM_FORMAT_R8: u32 = drm_fourcc(b'R', b'8', b' ', b' ');
 const DRM_FORMAT_RG88: u32 = drm_fourcc(b'R', b'G', b'8', b'8');
 const DRM_FORMAT_GR88: u32 = drm_fourcc(b'G', b'R', b'8', b'8');
+const DRM_FORMAT_R16: u32 = drm_fourcc(b'R', b'1', b'6', b' ');
+const DRM_FORMAT_GR1616: u32 = drm_fourcc(b'G', b'R', b'3', b'2');
 const DRM_FORMAT_NV12: u32 = drm_fourcc(b'N', b'V', b'1', b'2');
 
 pub(super) struct ImportedLayer {
@@ -48,10 +50,17 @@ pub(super) struct ImportedSource {
 pub(super) fn import_source(
     device: &ash::Device,
     external_memory_fd: &ash::khr::external_memory_fd::Device,
-    descriptor: &NativeDmaBufNv12,
+    descriptor: &NativeDmaBufFrame,
     width: u32,
     height: u32,
 ) -> anyhow::Result<ImportedSource> {
+    let (allocation_width, allocation_height) =
+        descriptor.allocation_extent.unwrap_or((width, height));
+    anyhow::ensure!(
+        allocation_width >= width && allocation_height >= height,
+        "DMA-BUF allocation is smaller than the visible video frame"
+    );
+    let (width, height) = (allocation_width, allocation_height);
     let max_layer = descriptor
         .planes
         .iter()
@@ -79,6 +88,12 @@ pub(super) fn import_source(
                 (vk::Format::G8_B8R8_2PLANE_420_UNORM, width, height)
             }
             DRM_FORMAT_R8 if planes.len() == 1 => (vk::Format::R8_UNORM, width, height),
+            DRM_FORMAT_R16 if planes.len() == 1 => (vk::Format::R16_UNORM, width, height),
+            DRM_FORMAT_GR1616 if planes.len() == 1 => {
+                let (uv_width, uv_height) =
+                    super::super::video_layout::chroma_plane_extent(width, height);
+                (vk::Format::R16G16_UNORM, uv_width, uv_height)
+            }
             DRM_FORMAT_RG88 | DRM_FORMAT_GR88 if planes.len() == 1 => {
                 let (uv_width, uv_height) =
                     super::super::video_layout::chroma_plane_extent(width, height);
@@ -110,13 +125,13 @@ pub(super) fn import_source(
                     aspect: vk::ImageAspectFlags::PLANE_1,
                 });
             }
-            DRM_FORMAT_R8 => {
+            DRM_FORMAT_R8 | DRM_FORMAT_R16 => {
                 y = Some(CopySource {
                     layer_index: imported_index,
                     aspect: vk::ImageAspectFlags::COLOR,
                 });
             }
-            DRM_FORMAT_RG88 | DRM_FORMAT_GR88 => {
+            DRM_FORMAT_RG88 | DRM_FORMAT_GR88 | DRM_FORMAT_GR1616 => {
                 uv = Some(CopySource {
                     layer_index: imported_index,
                     aspect: vk::ImageAspectFlags::COLOR,
@@ -136,7 +151,7 @@ pub(super) fn import_source(
 fn import_layer(
     device: &ash::Device,
     external_memory_fd: &ash::khr::external_memory_fd::Device,
-    descriptor: &NativeDmaBufNv12,
+    descriptor: &NativeDmaBufFrame,
     planes: &[crate::video::NativeDmaBufPlane],
     format: vk::Format,
     width: u32,
@@ -284,7 +299,7 @@ fn import_layer(
 fn allocate_imported_memory(
     device: &ash::Device,
     external_memory_fd: &ash::khr::external_memory_fd::Device,
-    descriptor: &NativeDmaBufNv12,
+    descriptor: &NativeDmaBufFrame,
     image: vk::Image,
     object_index: usize,
     plane_aspect: Option<vk::ImageAspectFlags>,
@@ -386,15 +401,15 @@ fn bind_disjoint_plane_memory(
         .map_err(|error| anyhow::anyhow!("binding DMA-BUF image memory: {error:?}"))
 }
 
-pub(super) fn descriptor_key(descriptor: &NativeDmaBufNv12, width: u32, height: u32) -> u64 {
+pub(super) fn descriptor_key(descriptor: &NativeDmaBufFrame, width: u32, height: u32) -> u64 {
     // A NativeDmaBufInterop is scoped to one renderer/video-resource session.
-    // VA surface IDs (and AVVkFrame addresses) are stable and unique inside
-    // that scope. Modifier/plane validation happens on the cold import, so the
-    // hot lookup needs no repeated fstat calls on duplicated descriptors.
+    // Producers supply a stable allocation identity within the session.
+    // The external image extent can differ from the visible frame extent.
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     descriptor.surface_id.hash(&mut hasher);
     width.hash(&mut hasher);
     height.hash(&mut hasher);
+    descriptor.allocation_extent.hash(&mut hasher);
     hasher.finish()
 }
 

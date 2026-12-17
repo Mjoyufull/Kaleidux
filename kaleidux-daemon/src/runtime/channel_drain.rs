@@ -69,6 +69,7 @@ impl MainLoopContext {
                         shared_image_target: change.shared_image_target,
                         transition_override: None,
                         workshop_properties: None,
+                        network_recovery: false,
                         log_prefix: "SCHEDULED",
                     },
                     ContentSwitchContext {

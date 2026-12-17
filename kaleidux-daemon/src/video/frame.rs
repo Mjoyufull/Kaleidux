@@ -371,10 +371,13 @@ impl DrmSyncobjFrame {
 }
 
 #[derive(Debug, Clone)]
-pub struct NativeDmaBufNv12 {
+pub struct NativeDmaBufFrame {
     pub surface_id: u64,
     pub objects: Arc<[NativeDmaBufObject]>,
     pub planes: [NativeDmaBufPlane; 2],
+    /// Actual imported image dimensions when the producer's allocation
+    /// includes codec padding outside the visible frame.
+    pub allocation_extent: Option<(u32, u32)>,
     /// Producer completion fence for this specific frame. This is populated
     /// by the Vulkan linear bridge and consumed by Wayland explicit sync.
     pub acquire_fence: Option<Arc<OwnedFd>>,
@@ -384,11 +387,14 @@ pub struct NativeDmaBufNv12 {
     pub drm_syncobj: Option<DrmSyncobjFrame>,
 }
 
-impl NativeDmaBufNv12 {
+impl NativeDmaBufFrame {
     fn try_clone(&self) -> Option<Self> {
         Some(self.clone())
     }
 }
+
+/// Existing NV12 descriptor name retained for callers and compositor routing.
+pub type NativeDmaBufNv12 = NativeDmaBufFrame;
 
 #[derive(Debug)]
 pub enum VideoFrameFormat {
@@ -419,6 +425,10 @@ pub enum VideoFrameFormat {
     },
     NativeDmaBufNv12 {
         frame: NativeDmaBufNv12,
+    },
+    /// Native hardware-decoded P010 in two DRM PRIME planes.
+    NativeDmaBufP010 {
+        frame: NativeDmaBufFrame,
     },
     /// CUDA zero-copy: buffer stays in GPU memory, renderer uses CUDA-Vulkan interop.
     CudaNv12 {
@@ -488,6 +498,9 @@ impl VideoFrameFormat {
             Self::NativeDmaBufNv12 { frame } => Some(Self::NativeDmaBufNv12 {
                 frame: frame.try_clone()?,
             }),
+            Self::NativeDmaBufP010 { frame } => Some(Self::NativeDmaBufP010 {
+                frame: frame.try_clone()?,
+            }),
         }
     }
 }
@@ -546,7 +559,8 @@ impl VideoFrame {
                 uv_stride.hash(&mut hasher);
             }
             VideoFrameFormat::DmaBufNv12 { frame }
-            | VideoFrameFormat::NativeDmaBufNv12 { frame } => {
+            | VideoFrameFormat::NativeDmaBufNv12 { frame }
+            | VideoFrameFormat::NativeDmaBufP010 { frame } => {
                 frame.surface_id.hash(&mut hasher);
                 frame.planes.hash(&mut hasher);
                 for object in frame.objects.iter() {

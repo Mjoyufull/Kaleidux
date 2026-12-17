@@ -47,12 +47,8 @@ fn sync_output_suspension(
     );
 }
 
-pub async fn run(
-    config: orchestration::Config,
-    log_level: Option<u8>,
-    gstreamer_duration: std::time::Duration,
-) -> anyhow::Result<()> {
-    let mut ctx = MainLoopContext::new(config.clone(), log_level, gstreamer_duration).await?;
+pub async fn run(config: orchestration::Config, log_level: Option<u8>) -> anyhow::Result<()> {
+    let mut ctx = MainLoopContext::new(config.clone(), log_level).await?;
 
     // ─── Wayland backend init ───────────────────────────────────────────
 

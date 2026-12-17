@@ -21,9 +21,11 @@ pub(crate) enum CanvasSource {
     Gif(super::gif::GifOptions),
     Web {
         volume: u8,
+        max_size: [u32; 2],
     },
     Workshop {
         volume: u8,
+        max_size: [u32; 2],
         properties: Option<Arc<serde_json::Map<String, serde_json::Value>>>,
     },
 }
@@ -168,7 +170,7 @@ impl CanvasPlayer {
         let (send, receive) = mpsc::sync_channel(1);
         #[cfg(feature = "wallpaper-web")]
         let web_volume = match &kind {
-            CanvasSource::Web { volume } | CanvasSource::Workshop { volume, .. } => *volume,
+            CanvasSource::Web { volume, .. } | CanvasSource::Workshop { volume, .. } => *volume,
             _ => 0,
         };
         #[cfg(feature = "wallpaper-web")]
@@ -213,12 +215,16 @@ impl CanvasPlayer {
                     CanvasSource::Gif(settings) => {
                         super::gif::decode(&path, settings, session, &mut stream)
                     }
-                    CanvasSource::Web { volume } => {
-                        super::web::run(&path, session, size, fps, volume, &mut stream)
+                    CanvasSource::Web { volume, max_size } => {
+                        super::web::run(&path, session, size, max_size, fps, volume, &mut stream)
                     }
-                    CanvasSource::Workshop { volume, properties } => {
+                    CanvasSource::Workshop {
+                        volume,
+                        max_size,
+                        properties,
+                    } => {
                         drop(properties);
-                        super::web::run(&path, session, size, fps, volume, &mut stream)
+                        super::web::run(&path, session, size, max_size, fps, volume, &mut stream)
                     }
                 };
                 if let Err(error) = result {

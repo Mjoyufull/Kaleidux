@@ -15,6 +15,7 @@ pub(super) fn run(
     _: &Path,
     _: u64,
     _: Option<(u32, u32)>,
+    _: [u32; 2],
     _: Option<u32>,
     _: u8,
     _: &mut FrameStream,
@@ -34,6 +35,7 @@ mod helper {
     use std::io::{ErrorKind, Read, Write};
     use std::os::fd::AsRawFd;
     use std::process::{Child, ChildStdout, Command, Stdio};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     struct Browser(Child);
@@ -49,6 +51,7 @@ mod helper {
         path: &Path,
         session_id: u64,
         size: Option<(u32, u32)>,
+        max_size: [u32; 2],
         fps: Option<u32>,
         volume: u8,
         stream: &mut FrameStream,
@@ -56,8 +59,8 @@ mod helper {
         let path = path.canonicalize()?;
         anyhow::ensure!(path.is_file(), "Canvas wallpaper must be a regular file");
         let (width, height) = size.unwrap_or((1280, 720));
-        let scale = (1920.0 / f64::from(width))
-            .min(1080.0 / f64::from(height))
+        let scale = (f64::from(max_size[0]) / f64::from(width.max(1)))
+            .min(f64::from(max_size[1]) / f64::from(height.max(1)))
             .min(1.0);
         let width = (f64::from(width) * scale).round().max(1.0) as u32;
         let height = (f64::from(height) * scale).round().max(1.0) as u32;
@@ -112,6 +115,11 @@ mod helper {
             .stdout
             .take()
             .context("Browser output unavailable")?;
+        let frame_bytes = width as usize * height as usize * 4;
+        // Only retain one reusable frame in the producer. A busy mailbox or
+        // renderer keeps its own immutable allocation while the next frame
+        // is read into a replacement.
+        let mut reusable_pixels: Option<Arc<Vec<u8>>> = None;
         let mut position_ns = 0_u64;
         let mut notified_paused = true;
         let mut request = Vec::with_capacity(512);
@@ -131,12 +139,18 @@ mod helper {
             }
             match status[0] {
                 b'F' => {
-                    let mut pixels = vec![0; width as usize * height as usize * 4];
-                    if !read_frame(&mut output, &mut pixels, stream)? {
+                    let pixels =
+                        reusable_pixels.get_or_insert_with(|| Arc::new(vec![0; frame_bytes]));
+                    if Arc::get_mut(pixels).is_none() {
+                        *pixels = Arc::new(vec![0; frame_bytes]);
+                    }
+                    let writable =
+                        Arc::get_mut(pixels).expect("canvas frame storage is uniquely owned");
+                    if !read_frame(&mut output, writable, stream)? {
                         return Ok(());
                     }
                     let frame = VideoFrame {
-                        storage: VideoFrameStorage::from(pixels),
+                        storage: VideoFrameStorage::Cpu(pixels.clone()),
                         width,
                         height,
                         stride: width * 4,
@@ -151,7 +165,7 @@ mod helper {
                         return Ok(());
                     }
                 }
-                b'I' => {}
+                b'I' => reusable_pixels = None,
                 _ => anyhow::bail!("Invalid canvas renderer frame status"),
             }
             loop {
@@ -159,6 +173,9 @@ mod helper {
                     WebWake::Frame => break,
                     WebWake::Paused(paused) => {
                         notified_paused = paused;
+                        if paused {
+                            reusable_pixels = None;
+                        }
                         input.write_all(if paused { b"P\n" } else { b"C\n" })?;
                     }
                     WebWake::Stopped => return Ok(()),

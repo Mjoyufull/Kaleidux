@@ -333,6 +333,7 @@ fn build_descriptor(
         surface_id: NEXT_SURFACE_ID.fetch_add(1, Ordering::Relaxed),
         objects: objects.into(),
         planes,
+        allocation_extent: None,
         acquire_fence: None,
         drm_syncobj: None,
     })

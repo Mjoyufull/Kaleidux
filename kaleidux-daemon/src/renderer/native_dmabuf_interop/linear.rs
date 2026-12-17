@@ -50,6 +50,7 @@ impl LinearBridge {
         let image = created.allocation.image;
         let objects: Arc<[NativeDmaBufObject]> = vec![created.object].into();
         let descriptor = NativeDmaBufNv12 {
+            allocation_extent: None,
             surface_id: NEXT_BRIDGE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             objects,
             planes: [

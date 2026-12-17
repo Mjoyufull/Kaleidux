@@ -1,7 +1,5 @@
 use chrono::Local;
 use clap::{Parser, ValueEnum};
-#[cfg(feature = "backend-appsink")]
-use std::time::Instant;
 use tracing::{error, info, warn};
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::fmt as subscriber_fmt;
@@ -124,19 +122,18 @@ async fn async_main() -> anyhow::Result<()> {
         ),
     )?;
     let config = load_config().await?;
-    let gstreamer_duration = init_gstreamer()?;
 
     if selected_display_is_x11(args.display_backend)? {
         info!("Starting X11 Backend...");
         #[cfg(feature = "display-x11")]
         {
-            kaleidux_daemon::x11_loop::run(config, log_level, gstreamer_duration).await
+            kaleidux_daemon::x11_loop::run(config, log_level).await
         }
         #[cfg(not(feature = "display-x11"))]
         unreachable!("display selection rejects a disabled X11 backend");
     } else {
         info!("Starting Wayland Backend...");
-        kaleidux_daemon::wayland_loop::run(config, log_level, gstreamer_duration).await
+        kaleidux_daemon::wayland_loop::run(config, log_level).await
     }
 }
 
@@ -371,28 +368,6 @@ async fn load_config() -> anyhow::Result<kaleidux_daemon::orchestration::Config>
         .map_err(|error| anyhow::anyhow!("Failed to load configuration: {error:#}"))?;
 
     Ok(config)
-}
-
-fn init_gstreamer() -> anyhow::Result<std::time::Duration> {
-    #[cfg(not(feature = "backend-appsink"))]
-    {
-        info!("GStreamer appsink backend is disabled; skipping initialization.");
-        return Ok(std::time::Duration::ZERO);
-    }
-
-    #[cfg(feature = "backend-appsink")]
-    {
-        use kaleidux_daemon::video::VideoBackendRequest;
-        if kaleidux_daemon::video::resolve_video_backend_request(
-            kaleidux_daemon::video::VideoBackendRequest::Auto,
-        ) != VideoBackendRequest::ForceAppsink
-        {
-            return Ok(std::time::Duration::ZERO);
-        }
-        let gstreamer_start = Instant::now();
-        kaleidux_daemon::video::initialize_appsink()?;
-        Ok(gstreamer_start.elapsed())
-    }
 }
 
 fn selected_display_is_x11(backend: DisplayBackend) -> anyhow::Result<bool> {

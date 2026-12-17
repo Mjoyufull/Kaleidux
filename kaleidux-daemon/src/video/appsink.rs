@@ -171,6 +171,7 @@ struct NegotiatedCaps {
 pub(super) struct AppsinkNegotiatedState {
     caps: Option<NegotiatedCaps>,
     dmabuf_descriptors: DmaBufDescriptorCache,
+    vaapi_surfaces: super::appsink_vaapi::VaapiSurfaceExporter,
     cuda_layout_logged: bool,
 }
 
@@ -222,6 +223,7 @@ impl AppsinkNegotiatedState {
             drm,
         };
         self.dmabuf_descriptors.clear();
+        self.vaapi_surfaces = Default::default();
         self.cuda_layout_logged = false;
         self.caps = Some(negotiated.clone());
         Ok(negotiated)
@@ -279,7 +281,11 @@ fn should_drop_for_pending_mailbox(
 }
 
 const APPSINK_POOL_MIN_BUFFERS: u32 = 2;
-const APPSINK_POOL_MAX_BUFFERS: u32 = 6;
+// Decoders add codec-specific reference and reorder surfaces to the queried
+// minimum. A fixed maximum here can become smaller than that minimum,
+// especially for HEVC and H.264. Limit retained frames at the appsink and
+// mailbox instead and allow the decoder to negotiate its own pool.
+const APPSINK_POOL_MAX_BUFFERS: u32 = 0;
 
 fn configure_appsink_queue(appsink: &gst_app::AppSink) {
     appsink.set_max_buffers(1);
@@ -323,23 +329,9 @@ fn propose_appsink_allocation(
         .features(0)
         .is_some_and(|features| features.contains("memory:DMABuf"));
     if is_dmabuf {
-        // Preserve the decoder/exporter's modifier-capable pool. If one was
-        // already proposed, bound its live allocation count without replacing
-        // it with a system-memory pool that would destroy DMA_DRM negotiation.
-        for (index, (pool, size, min, max)) in query.allocation_pools().into_iter().enumerate() {
-            let bounded_max = if max == 0 {
-                APPSINK_POOL_MAX_BUFFERS
-            } else {
-                max.min(APPSINK_POOL_MAX_BUFFERS)
-            };
-            query.set_nth_allocation_pool(
-                index as u32,
-                pool.as_ref(),
-                size,
-                min.min(bounded_max),
-                bounded_max,
-            );
-        }
+        // Preserve modifier-capable pools and their allocation parameters.
+        // Upstream exporters may require more reference frames than a fixed
+        // application-level limit allows.
         let is_linear_nv12 = gst_video::VideoInfo::from_caps(&caps)
             .is_ok_and(|info| info.format() == gst_video::VideoFormat::Nv12);
         if is_linear_nv12
@@ -559,6 +551,7 @@ pub fn frame_decode_path_label(frame: &VideoFrame) -> &'static str {
         VideoFrameFormat::P010 { .. } => "p010",
         VideoFrameFormat::DmaBufNv12 { .. } => "dmabuf-nv12",
         VideoFrameFormat::NativeDmaBufNv12 { .. } => "native-dmabuf-nv12",
+        VideoFrameFormat::NativeDmaBufP010 { .. } => "native-dmabuf-p010",
         VideoFrameFormat::CudaNv12 { .. } => "cuda-nv12",
         VideoFrameFormat::I420 { .. } => "i420",
     }
@@ -673,7 +666,7 @@ pub(super) fn sample_to_video_frame(
         // Recovery builds fresh caps without DMA-BUF in automatic mode.
         return Err(gst::FlowError::NotNegotiated);
     }
-    let storage_buffer = if offsets[0] > 0 && !is_dmabuf {
+    let mut storage_buffer = if offsets[0] > 0 && !is_dmabuf {
         let start = offsets[0];
         let trimmed = buffer
             .copy_region(gst::BufferCopyFlags::MEMORY, start..)
@@ -688,7 +681,7 @@ pub(super) fn sample_to_video_frame(
         buffer.clone()
     };
     let buffer_size = storage_buffer.size();
-    let y_stride = strides[0] as u32;
+    let mut y_stride = strides[0] as u32;
 
     let format = match video_info.format() {
         gst_video::VideoFormat::Nv12 => {
@@ -774,34 +767,44 @@ pub(super) fn sample_to_video_frame(
             }
         }
         gst_video::VideoFormat::P01010le => {
-            let (uv_width, uv_height) = chroma_plane_extent(width, height);
-            let uv_offset = offsets[1];
-            let uv_stride = strides[1].max(0) as usize;
-            let valid = strides[0] > 0
-                && strides[1] > 0
-                && y_stride >= width.saturating_mul(2)
-                && uv_stride >= uv_width.saturating_mul(4) as usize
-                && (y_stride as usize).saturating_mul(height as usize) <= buffer_size
-                && uv_offset <= buffer_size
-                && uv_offset.saturating_add(uv_stride.saturating_mul(uv_height as usize))
-                    <= buffer_size;
-            if !valid {
-                tracing::error!(
-                    "[VIDEO] Invalid P010 layout: size={} frame={}x{} y_stride={} uv_offset={} uv_stride={} caps={}",
-                    buffer_size,
-                    width,
-                    height,
-                    strides[0],
-                    offsets[1],
-                    strides[1],
-                    caps
-                );
-                return Err(gst::FlowError::NotNegotiated);
-            }
-            VideoFrameFormat::P010 {
-                y_stride,
-                uv_offset: uv_offset as u32,
-                uv_stride: uv_stride as u32,
+            if (!has_meta || meta_offsets[0] == 0)
+                && let Some((frame, stride)) = negotiated_state
+                    .vaapi_surfaces
+                    .export_p010(&buffer, (width, height))
+            {
+                y_stride = stride;
+                storage_buffer = buffer.clone();
+                VideoFrameFormat::NativeDmaBufP010 { frame }
+            } else {
+                let (uv_width, uv_height) = chroma_plane_extent(width, height);
+                let uv_offset = offsets[1];
+                let uv_stride = strides[1].max(0) as usize;
+                let valid = strides[0] > 0
+                    && strides[1] > 0
+                    && y_stride >= width.saturating_mul(2)
+                    && uv_stride >= uv_width.saturating_mul(4) as usize
+                    && (y_stride as usize).saturating_mul(height as usize) <= buffer_size
+                    && uv_offset <= buffer_size
+                    && uv_offset.saturating_add(uv_stride.saturating_mul(uv_height as usize))
+                        <= buffer_size;
+                if !valid {
+                    tracing::error!(
+                        "[VIDEO] Invalid P010 layout: size={} frame={}x{} y_stride={} uv_offset={} uv_stride={} caps={}",
+                        buffer_size,
+                        width,
+                        height,
+                        strides[0],
+                        offsets[1],
+                        strides[1],
+                        caps
+                    );
+                    return Err(gst::FlowError::NotNegotiated);
+                }
+                VideoFrameFormat::P010 {
+                    y_stride,
+                    uv_offset: uv_offset as u32,
+                    uv_stride: uv_stride as u32,
+                }
             }
         }
         gst_video::VideoFormat::I420 => VideoFrameFormat::I420 {
@@ -873,6 +876,36 @@ mod tests {
     use crate::video::{VideoColorPrimaries, VideoTransfer};
     use gstreamer as gst;
     use gstreamer_video as gst_video;
+
+    #[test]
+    fn allocation_query_allows_decoder_reference_surfaces() {
+        gst::init().unwrap();
+        let caps = gst_video::VideoInfo::builder(gst_video::VideoFormat::P01010le, 64, 64)
+            .build()
+            .unwrap()
+            .to_caps()
+            .unwrap();
+        let mut query = gst::query::Allocation::new(Some(&caps), true);
+        assert!(super::propose_appsink_allocation(&mut query, None));
+        let pools = query.allocation_pools();
+        assert_eq!(pools.len(), 1);
+        assert_eq!((pools[0].2, pools[0].3), (2, 0));
+    }
+
+    #[test]
+    fn allocation_query_preserves_exporter_pool_limits() {
+        gst::init().unwrap();
+        let caps = "video/x-raw(memory:DMABuf),format=DMA_DRM,drm-format=NV12,width=64,height=64"
+            .parse::<gst::Caps>()
+            .unwrap();
+        let mut query = gst::query::Allocation::new(Some(&caps), true);
+        let pool = gst::BufferPool::new();
+        query.add_allocation_pool(Some(&pool), 6144, 16, 24);
+        assert!(super::propose_appsink_allocation(&mut query, None));
+        let pools = query.allocation_pools();
+        assert_eq!(pools.len(), 1);
+        assert_eq!((pools[0].2, pools[0].3), (16, 24));
+    }
 
     #[test]
     fn admitted_samples_retain_the_original_buffer_without_copying() {

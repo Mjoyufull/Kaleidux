@@ -98,8 +98,14 @@ fn deliver_frame(
         }
     };
     let surface_api = decoder.hardware.map(|choice| choice.api).filter(|api| {
+        let storage = super::native_storage_format(&decoded);
+        let importable = storage == ffmpeg::format::Pixel::NV12
+            || (storage == ffmpeg::format::Pixel::P010LE
+                && *api != NativeDecoderApi::Nvdec
+                && super::native_p010_import_available()
+                && crate::video::p010_sampling_supported() == Some(true));
         hardware_frame
-            && super::native_storage_format(&decoded) == ffmpeg::format::Pixel::NV12
+            && importable
             && matches!(
                 api,
                 NativeDecoderApi::Vaapi | NativeDecoderApi::VulkanVideo | NativeDecoderApi::Nvdec
@@ -113,7 +119,7 @@ fn deliver_frame(
                 .surface_exporter
                 .export_cuda_nv12(decoded, config.session_id, pts_ns, duration_ns)
         } else {
-            state.surface_exporter.export_hardware_nv12(
+            state.surface_exporter.export_hardware_yuv(
                 decoded,
                 surface_api,
                 config.session_id,

@@ -72,12 +72,8 @@ fn sync_output_suspension(
     }
 }
 
-pub async fn run(
-    config: orchestration::Config,
-    log_level: Option<u8>,
-    gstreamer_duration: std::time::Duration,
-) -> anyhow::Result<()> {
-    let mut ctx = MainLoopContext::new(config.clone(), log_level, gstreamer_duration).await?;
+pub async fn run(config: orchestration::Config, log_level: Option<u8>) -> anyhow::Result<()> {
+    let mut ctx = MainLoopContext::new(config.clone(), log_level).await?;
 
     // ─── X11 backend init ───────────────────────────────────────────────
 
@@ -990,7 +986,11 @@ async fn drain_pending_x11_renderers(
     }
     if initialized_any {
         let changes = ctx.monitor_manager.tick();
-        ctx.load_content_changes(changes, "X11-HOTPLUG", false);
+        ctx.load_content_changes(
+            changes,
+            "X11-HOTPLUG",
+            crate::content::switch::ContentLoadMode::Normal,
+        );
     }
     Ok(())
 }

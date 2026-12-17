@@ -311,7 +311,11 @@ impl MainLoopContext {
             "[VIDEO] {}: scheduling runtime recovery {}/{} after failure ({})",
             name, attempt, RUNTIME_RECOVERY_LIMIT, reason
         );
-        self.load_content_changes(changes, "VIDEO-RECOVERY", false);
+        self.load_content_changes(
+            changes,
+            "VIDEO-RECOVERY",
+            crate::content::switch::ContentLoadMode::Normal,
+        );
         true
     }
 
@@ -417,6 +421,7 @@ impl MainLoopContext {
                     shared_image_target: None,
                     transition_override: None,
                     workshop_properties: None,
+                    network_recovery: false,
                     log_prefix: "STARTUP-RETRY",
                 },
                 ContentSwitchContext {

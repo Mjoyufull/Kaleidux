@@ -286,6 +286,7 @@ pub(crate) async fn handle_command(
                         shared_image_target: change.shared_image_target,
                         transition_override: transition_override.clone(),
                         workshop_properties: command.workshop_properties.clone(),
+                        network_recovery: false,
                         log_prefix: "NEXT",
                     },
                     ContentSwitchContext {
@@ -324,6 +325,7 @@ pub(crate) async fn handle_command(
                         shared_image_target: change.shared_image_target,
                         transition_override: None,
                         workshop_properties: None,
+                        network_recovery: false,
                         log_prefix: "PREV",
                     },
                     ContentSwitchContext {

@@ -129,7 +129,7 @@ impl MainLoopContext {
                 (path, crate::queue::ContentType::Video),
             )]),
             "IMPORT-RETRY",
-            false,
+            crate::content::switch::ContentLoadMode::Normal,
         );
         true
     }
@@ -165,7 +165,7 @@ impl MainLoopContext {
                 (path, crate::queue::ContentType::Video),
             )]),
             "NETWORK-RETRY",
-            false,
+            crate::content::switch::ContentLoadMode::NetworkRecovery,
         );
         if let Some(pending) = self.pending_video_switches.get(name) {
             self.runtime_recoveries

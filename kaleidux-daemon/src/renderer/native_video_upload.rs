@@ -93,6 +93,7 @@ impl super::Renderer {
             .is_some_and(|last_use| last_use.elapsed() >= std::time::Duration::from_secs(1))
         {
             self.release_nv12_staging("steady native presentation");
+            self.release_p010_staging("steady native presentation");
         }
     }
 
@@ -182,61 +183,90 @@ impl super::Renderer {
         })
     }
 
-    pub(super) fn upload_frame_native_dmabuf_nv12(
+    pub(super) fn upload_frame_native_dmabuf(
         &mut self,
         video_frame: &crate::video::VideoFrame,
         output: Option<&wgpu::Texture>,
         width: u32,
         height: u32,
-        descriptor: &crate::video::NativeDmaBufNv12,
+        descriptor: &crate::video::NativeDmaBufFrame,
         origin: super::YuvOrigin,
     ) -> bool {
-        match self.stage_native_dmabuf_nv12(video_frame, output, width, height, descriptor) {
+        let format = native_plane_format(video_frame);
+        match self.stage_native_dmabuf(video_frame, output, width, height, descriptor) {
             Ok(cache_hit) => self.record_dmabuf_import(descriptor.surface_id, cache_hit, origin),
             Err(error) => {
-                self.record_dmabuf_import_failure(
-                    origin,
-                    format!("decoder-surface GPU copy failed: {error:#}"),
-                );
+                if format == super::YuvFormat::P010 {
+                    if let Some(metrics) = &self.metrics {
+                        metrics.record_video_backend_metric(
+                            crate::observability::video_backend::VideoBackendMetricKind::NativeImportError,
+                        );
+                    }
+                    if origin == super::YuvOrigin::DmaBuf {
+                        if crate::video::report_appsink_p010_import_failure() {
+                            warn!(
+                                "[GST-VAAPI] {}: P010 GPU import failed ({error:#}); using CPU delivery for subsequent P010 frames",
+                                self.name
+                            );
+                        }
+                    } else if crate::video::report_native_p010_import_failure() {
+                        warn!(
+                            "[NATIVE-PATH] {}: P010 GPU import failed ({error:#}); using hardware transfer for subsequent P010 frames",
+                            self.name
+                        );
+                    }
+                } else {
+                    self.record_dmabuf_import_failure(
+                        origin,
+                        format!("decoder-surface GPU copy failed: {error:#}"),
+                    );
+                }
                 return false;
             }
         }
 
-        let direct = output.is_none();
-        if direct {
+        if let Some(output) = output {
+            self.active_yuv_source = None;
+            self.render_final_yuv_to_rgba(output, format, "Native DMA-BUF Convert");
+        } else {
             self.active_yuv_source = Some(super::YuvSource {
-                format: super::YuvFormat::Nv12,
+                format,
                 origin,
                 width,
                 height,
             });
-        } else {
-            self.active_yuv_source = None;
-            self.render_final_yuv_to_rgba(
-                output.expect("transition target provided"),
-                super::YuvFormat::Nv12,
-                "Native DMA-BUF NV12 Convert",
-            );
         }
         true
     }
 
     // This copy also serves one-shot capture. Only playback decides whether
     // an import failure should change the selected delivery path.
-    pub(super) fn stage_native_dmabuf_nv12(
+    pub(super) fn stage_native_dmabuf(
         &mut self,
         video_frame: &crate::video::VideoFrame,
         output: Option<&wgpu::Texture>,
         width: u32,
         height: u32,
-        descriptor: &crate::video::NativeDmaBufNv12,
+        descriptor: &crate::video::NativeDmaBufFrame,
     ) -> anyhow::Result<bool> {
-        let staging_created = self.prepare_native_nv12_staging(width, height);
-        if staging_created {
+        let format = native_plane_format(video_frame);
+        let staging_created = if format == super::YuvFormat::P010 {
+            anyhow::ensure!(
+                self.ctx
+                    .device
+                    .features()
+                    .contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM),
+                "renderer does not support normalized P010 plane textures"
+            );
+            self.prepare_p010_staging(width, height)
+        } else {
+            self.prepare_native_nv12_staging(width, height)
+        };
+        if staging_created || self.native_dmabuf_interop.is_none() {
             // Prime WGPU's texture tracker once. Raw Vulkan then preserves a
             // stable SHADER_READ_ONLY ↔ TRANSFER_DST layout contract.
             if let Some(output) = output {
-                self.render_nv12_to_rgba(output, "Native DMA-BUF Staging Prime");
+                self.render_final_yuv_to_rgba(output, format, "Native DMA-BUF Staging Prime");
             } else {
                 let prime = self.ctx.get_texture_from_pool(
                     1,
@@ -244,26 +274,38 @@ impl super::Renderer {
                     wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
                     self.metrics.as_deref(),
                 );
-                self.render_nv12_to_rgba(&prime, "Native DMA-BUF Staging Prime");
+                self.render_final_yuv_to_rgba(&prime, format, "Native DMA-BUF Staging Prime");
                 self.ctx.return_texture_to_pool(prime, 1, 1);
             }
         }
 
+        let (y, uv, bind_group) = if format == super::YuvFormat::P010 {
+            (
+                &self.p010_y_texture,
+                &self.p010_uv_texture,
+                &self.final_p010_bind_group,
+            )
+        } else {
+            (
+                &self.nv12_y_texture,
+                &self.nv12_uv_texture,
+                &self.final_nv12_bind_group,
+            )
+        };
         let mut interop = match self.native_dmabuf_interop.take() {
             Some(interop) => interop,
             None => super::native_dmabuf_interop::NativeDmaBufInterop::new(&self.ctx)?,
         };
-        let copy_result = interop.copy_nv12_to_staging(
+        let copy_result = interop.copy_yuv_to_staging(
             &self.ctx,
             descriptor,
             video_frame.session_id,
             video_frame.storage.clone(),
-            self.nv12_y_texture
+            y.as_ref().expect("native luma texture created above"),
+            uv.as_ref().expect("native UV texture created above"),
+            bind_group
                 .as_ref()
-                .expect("native luma texture created above"),
-            self.nv12_uv_texture
-                .as_ref()
-                .expect("native UV texture created above"),
+                .expect("native staging bind group exists"),
             width,
             height,
         );
@@ -486,6 +528,17 @@ impl super::Renderer {
             pass.draw(0..3, 0..1);
         }
         self.ctx.submit(std::iter::once(encoder.finish()));
+    }
+}
+
+fn native_plane_format(frame: &crate::video::VideoFrame) -> super::YuvFormat {
+    if matches!(
+        frame.format,
+        crate::video::VideoFrameFormat::NativeDmaBufP010 { .. }
+    ) {
+        super::YuvFormat::P010
+    } else {
+        super::YuvFormat::Nv12
     }
 }
 

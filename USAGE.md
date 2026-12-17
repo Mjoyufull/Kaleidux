@@ -162,7 +162,7 @@ kldctl set 'youtu.be/VIDEO_ID'
 
 The normal decoder opens direct HTTP(S) and RTSP(S) media URLs. YouTube addresses are resolved by an installed `yt-dlp`; Kaleidux does not download a full video first. Resolution runs outside the display loop with bounded output, retries and runtime, and cancels when a newer selection supersedes it. Availability, authentication, seekability and codec support depend on the source and decoder. Live streams with no duration use normal playback rather than excerpts. Seeking and looping remote files require a seekable source (normally HTTP range support); MP4 files served without ranges need their index at the start for sequential playback.
 
-`KLD_YTDLP_FORMAT` selects one combined or video-only format. Its default is `best[height<=2160]/bestvideo[height<=2160]`, preferring a combined stream for audio. Separate video/audio URL pairs are rejected. Kaleidux forwards the resolver’s public HTTP headers to FFmpeg, GStreamer and libmpv. `KLD_YTDLP_COOKIES_FROM_BROWSER=firefox` passes browser-cookie selection to yt-dlp. Resolution ignores the user's yt-dlp config so a download or playlist setting cannot change daemon behavior. No shell argument string is evaluated.
+`KLD_YTDLP_FORMAT` selects one combined or video-only format. Its default is `best[height<=2160]/bestvideo[height<=2160]`, preferring a combined stream for audio. Separate video/audio URL pairs are rejected. Kaleidux forwards the resolver’s public HTTP headers to FFmpeg, GStreamer and libmpv. A failed hosted stream is resolved once more with format availability checking enabled. On an appsink network recovery, GStreamer uses its compatible `playbin` pipeline when available. An asynchronous HTTP(S) preroll that cannot settle within 15 seconds enters the same bounded recovery path. `KLD_YTDLP_COOKIES_FROM_BROWSER=firefox` passes browser-cookie selection to yt-dlp. Resolution ignores the user's yt-dlp config so a download or playlist setting cannot change daemon behavior. No shell argument string is evaluated.
 
 Network support is included by default and adds no Rust dependency. To omit it, build with `--no-default-features` and select the desired display and backend features explicitly, for example `--features display-wayland,backend-ffmpeg`. The `full` and `wayland-only` bundles include `network-sources`.
 
@@ -171,7 +171,7 @@ For Wallhaven, Reddit, Danbooru or other collections, use external download/sync
 ### Backend Selection Rules and Constraints
 
 - `--video-backend auto` probes backends in priority order: native FFmpeg first, then libmpv, then GStreamer appsink when backend initialization fails.
-- Forcing `ffmpeg`, `mpv`, or `appsink` disables fallback: if the selected backend fails to initialize, playback fails immediately and logs the error.
+- Forcing `ffmpeg`, `mpv`, or `appsink` keeps the selected transport for playback and its network recovery attempt. Backend initialization errors are logged.
 - If a forced backend was disabled at compile time (`backend-ffmpeg`, `backend-mpv`, `backend-appsink`), the daemon terminates with exit code 2 and reports the Cargo feature needed to enable it.
 - `--video-mode cpu` works with FFmpeg and appsink; automatic backend selection keeps FFmpeg when available. The `cuda`, `dmabuf`, `nv12`, and `rgba` modes require appsink. Combining those modes with FFmpeg, or any explicit mode with mpv, causes startup to fail.
 
@@ -352,8 +352,9 @@ kldctl workshop /path/to/workshop/project.json
 
 GIFs use native frame delays. Set `gif-speed` and `gif-loop` in `[global]` or
 for an output. Local HTML uses Python GI, GTK 3 and WebKitGTK 4.1. The default
-build includes `wallpaper-web`. HTML snapshots are limited to 1920×1080 and
-use 30 fps when `video-fps` is unlimited. Use a lower video rate to reduce
+build includes `wallpaper-web`. HTML and Workshop snapshots default to a 1920×1080 bound and
+use 30 fps when `video-fps` is unlimited. Set `canvas-max-size` to a pair of dimensions in
+`[global]`, `[any]`, or an output section to control the canvas resolution up to 4096 pixels per axis. Use a lower video rate to reduce
 snapshot cost. A static page is uploaded only when its canvas redraws.
 HTML wallpapers start muted. Set `web-volume` globally or per output to set
 their initial volume and `web-interactive = true` to accept desktop clicks
@@ -362,7 +363,11 @@ properties with `./target/release/kldctl web '{"accent":"#365785"}'` while
 playing `examples/scenes/web-clock`.
 
 Workshop projects can point to a video, local HTML or a 2D scene with
-images, labels, sphere emitters, box emitters, and image-mask emitters.
+images, labels, sphere emitters, box emitters, and image-mask emitters. The
+native particle renderer supports authored bursts, delays, finite emission
+durations, directional spans, sphere cones, radial launch speeds and
+per-particle colour and opacity ranges. Particle trajectories respect whether
+the preset includes the Movement operator.
 Image materials can set sprite size
 and blend additively. PKG textures support ordinary images
 and TEXV0005 RGBA or DXT1/3/5, with LZ4 payloads when `liblz4.so.1` is
@@ -377,7 +382,7 @@ transition and morph pipeline. Install it on `PATH` or place it beside the
 daemon for automatic discovery. Set `KLD_WORKSHOP_RENDERER` to select an
 explicit executable. Some projects require the original Wallpaper
 Engine assets. SceneScript and material compatibility varies by project.
-[Anima scene renderer](https://github.com/AkerimC/anima/tree/9272f2eb0741017e336aadfc71f819722e874722)
+[Anima scene renderer](https://github.com/AkerimC/anima/tree/6162cad3a4be0fdafeaa5c470a25469271b5d95a)
 
 ```sh
 cargo build --locked --release --manifest-path tools/workshop-renderer/Cargo.toml
@@ -878,11 +883,11 @@ Video backend selection is controlled via the `--video-backend` CLI flag or the 
 |---|---|---|---|
 | Audio Support | Yes (FFmpeg PCM + system audio output) | Yes | Yes |
 | Hardware Decoders | Vulkan Video, VA-API, NVDEC, QSV, D3D11/12 | VA-API, NVDEC (via mpv hwdec) | VA-API, NVDEC (via GStreamer plugins) |
-| GPU Frame Delivery | VA-API/Vulkan DMA-BUF, native CUDA/Vulkan bridge | Composed GL interop (default) | CUDA-Vulkan interop, DMA-BUF |
+| GPU Frame Delivery | VA-API/Vulkan DMA-BUF, native CUDA/Vulkan bridge | Composed GL interop (default) | CUDA-Vulkan interop, DMA-BUF, separate-plane VA-API P010 |
 | Architecture Profile | Direct libavcodec demux and decode | Offscreen GL rendering into shared texture | GStreamer pipeline graph with autoplugging |
 | Typical Workload | Hardware decoded looping video and audio | Audio-enabled wallpapers, mpv filters | Specialized GStreamer plugins or CUDA setups |
 
-Performance and resource utilization depend on hardware decode availability, driver support, and video resolution rather than backend selection alone.
+Performance and resource utilization depend on hardware decode availability, driver support, and video resolution rather than backend selection alone. Appsink in automatic video mode can export P010 VA surfaces as separate luma and chroma planes when the buffer retains its GStreamer VA allocation and the Vulkan adapter can import the layout. The existing renderer samples those GPU planes after a synchronized device copy. Incompatible surfaces fall back to CPU delivery.
 
 ### Audio Mechanics and Volume Control
 
@@ -1324,7 +1329,8 @@ Kaleidux evaluates environment variables at startup and during playback to confi
 | `KLD_NATIVE_VAAPI_DRIVER` | String | Auto-detected | Explicit VA-API driver name passed to libavutil (e.g., `"radeonsi"`, `"iHD"`). If unset, auto-detected from `/sys/class/drm`. |
 | `KLD_NATIVE_DRM_DEVICE` | String | Auto-detected | Explicit DRM render node path (e.g., `"/dev/dri/renderD128"`). If unset, auto-detected from `/dev/dri`. |
 | `KLD_NATIVE_DECODE_THREADS` | Integer | `1` | Number of decode worker threads configured for software decoding in libavcodec. |
-| `KLD_NATIVE_SURFACE_IMPORT` | Boolean | `true` | Enables native DMA-BUF surface import into Vulkan textures. Set to `0`, `false`, `no`, or `off` to disable. |
+| `KLD_NATIVE_SURFACE_IMPORT` | Boolean | `true` | Enables native DMA-BUF surface import into Vulkan textures, including separate-plane P010 when supported. Set to `0`, `false`, `no`, or `off` to disable. |
+| `KLD_NATIVE_NVDEC_DIRECT_OUTPUT` | Boolean | `false` | Experimental FFmpeg NVDEC mode using decoder-owned surfaces with four additional frame slots. Retries NVDEC with its copied-output policy if direct output fails. |
 | `KLD_NATIVE_GL_SURFACE` | Boolean | Unset (`false`) | Enables experimental native OpenGL surface presentation when set to `1`, `true`, `yes`, or `on`. |
 | `KLD_NATIVE_WAYLAND_SURFACE` | Boolean | `true` | Enables native DMA-BUF Wayland subsurface presentation. Set to `0`, `false`, `no`, or `off` to disable. |
 | `LIBVA_DRIVER_NAME` | String | Host env | Evaluated on startup; if it specifies a mismatched driver for Intel or AMD hardware, Kaleidux unsets it for the daemon process to permit correct driver auto-detection. |

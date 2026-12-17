@@ -147,7 +147,17 @@ impl VideoPlayer {
         };
 
         let state_wait_start = std::time::Instant::now();
-        let state_wait_budget = std::time::Duration::from_millis(1500);
+        let remote =
+            self.source_uri.starts_with("https://") || self.source_uri.starts_with("http://");
+        // A remote demuxer can take longer than a local file to become ready.
+        // Leave live sources that report NoPreroll on the normal live path,
+        // but fail a stalled asynchronous network preroll before committing
+        // a player that may otherwise remain in Ready indefinitely.
+        let state_wait_budget = if remote {
+            std::time::Duration::from_secs(15)
+        } else {
+            std::time::Duration::from_millis(1500)
+        };
         let state_wait_slice = std::time::Duration::from_millis(50);
         let mut state_settled = false;
         let mut state_failed = false;
@@ -180,6 +190,11 @@ impl VideoPlayer {
         if state_failed {
             let detail = take_pipeline_error(pipeline)
                 .unwrap_or_else(|| "pipeline rejected the Paused state".to_string());
+            anyhow::bail!("GStreamer prebuffer failed: {detail}");
+        }
+        if remote && !state_settled && ret == gst::StateChangeSuccess::Async {
+            let detail = take_pipeline_error(pipeline)
+                .unwrap_or_else(|| "network preroll exceeded 15 seconds".to_string());
             anyhow::bail!("GStreamer prebuffer failed: {detail}");
         }
         if state_settled {

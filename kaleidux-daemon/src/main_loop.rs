@@ -196,18 +196,13 @@ impl MainLoopContext {
 
     /// Create a new `MainLoopContext` with all shared state initialized.
     /// This is the common pre-loop setup for both Wayland and X11.
-    pub async fn new(
-        config: orchestration::Config,
-        log_level: Option<u8>,
-        gstreamer_duration: std::time::Duration,
-    ) -> anyhow::Result<Self> {
+    pub async fn new(config: orchestration::Config, log_level: Option<u8>) -> anyhow::Result<Self> {
         let script_path = config.global.script_path.clone();
         let script_tick_interval = config.global.script_tick_interval;
         let metrics = Arc::new(metrics::PerformanceMetrics::new_with_diagnostics(
             tracing::enabled!(tracing::Level::INFO),
         ));
         metrics.record_startup_start();
-        metrics.record_gstreamer_init(gstreamer_duration);
 
         // Detailed process/GPU sampling is diagnostic work. Do not retain the
         // sysinfo/NVML task or wake every ten seconds when INFO is disabled.

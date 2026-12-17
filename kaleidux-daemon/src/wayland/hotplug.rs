@@ -92,7 +92,7 @@ pub(crate) fn refresh_mpv_targets_after_resize(
                 (path, crate::queue::ContentType::Video),
             )]),
             "MPV-RESIZE",
-            false,
+            crate::content::switch::ContentLoadMode::Normal,
         );
     }
 }
@@ -423,7 +423,11 @@ pub(crate) async fn drain_pending_renderer_adds(
     }
     if initialized_any {
         let changes = ctx.monitor_manager.tick();
-        ctx.load_content_changes(changes, "WAYLAND-HOTPLUG", false);
+        ctx.load_content_changes(
+            changes,
+            "WAYLAND-HOTPLUG",
+            crate::content::switch::ContentLoadMode::Normal,
+        );
     }
     initialized_any
 }

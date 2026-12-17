@@ -266,6 +266,30 @@ fn explicit_frame_latency_overrides_profile_default() {
 }
 
 #[test]
+fn canvas_size_is_inherited_and_validated() {
+    let config = Config::parse_str(
+        r#"
+            [global]
+            canvas-max-size = [3840, 2160]
+
+            [DP-2]
+            canvas-max-size = [1080, 1920]
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        config.get_config_for_output("DP-1", "").canvas_max_size,
+        [3840, 2160]
+    );
+    assert_eq!(
+        config.get_config_for_output("DP-2", "").canvas_max_size,
+        [1080, 1920]
+    );
+    assert!(Config::parse_str("[global]\ncanvas-max-size = [0, 2160]").is_err());
+    assert!(Config::parse_str("[global]\ncanvas-max-size = [4097, 2160]").is_err());
+}
+
+#[test]
 fn pause_on_fullscreen_defaults_off() {
     let config = Config::parse_str("")
         .unwrap()

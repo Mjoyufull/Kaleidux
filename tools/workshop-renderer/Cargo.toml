@@ -6,7 +6,7 @@ license = "AGPL-3.0-only"
 publish = false
 
 [dependencies]
-anima = { git = "https://github.com/AkerimC/anima.git", rev = "9272f2eb0741017e336aadfc71f819722e874722" }
+anima = { git = "https://github.com/AkerimC/anima.git", rev = "6162cad3a4be0fdafeaa5c470a25469271b5d95a" }
 anyhow = "1"
 glow = "0.18"
 glutin = { version = "0.32", default-features = false, features = ["egl"] }

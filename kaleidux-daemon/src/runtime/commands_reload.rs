@@ -93,6 +93,7 @@ pub(super) fn apply(config: Config, ctx: CommandContext<'_>) {
                 shared_image_target: None,
                 transition_override: None,
                 workshop_properties: None,
+                network_recovery: false,
                 log_prefix: "RELOAD",
             },
             ContentSwitchContext {

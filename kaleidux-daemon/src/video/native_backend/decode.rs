@@ -56,15 +56,38 @@ pub fn run(config: NativeDecodeConfig) {
     let _audio = super::audio::AudioWorker::spawn(&config.source, config.control.clone());
 
     let mut rejected = Vec::new();
+    let mut direct_nvdec = std::env::var("KLD_NATIVE_NVDEC_DIRECT_OUTPUT").is_ok_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "on" | "true"
+        )
+    });
     loop {
         let mut attempted = None;
-        match run_session(&config, &rejected, &mut attempted) {
+        let mut direct_output = false;
+        match run_session(
+            &config,
+            &rejected,
+            &mut attempted,
+            direct_nvdec,
+            &mut direct_output,
+        ) {
             Ok(()) => return,
             Err(_) if config.control.is_stopped() => return,
             Err(error) => {
                 config
                     .metrics
                     .record_video_backend_metric(VideoBackendMetricKind::NativeDecodeError);
+                if direct_output {
+                    // A smaller decoder pool can run out of surfaces while
+                    // consumers retain AVFrames. Retry the same hardware API
+                    // with FFmpeg's copied-output policy before rejecting NVDEC.
+                    warn!(
+                        "[NATIVE-VIDEO] direct NVDEC output failed ({error:#}); retrying with copied decoder surfaces"
+                    );
+                    direct_nvdec = false;
+                    continue;
+                }
                 if let Some(api) = attempted {
                     warn!(
                         "[NATIVE-VIDEO] {} session={} {} failed: {error:#}; trying the next supported decoder",
@@ -86,6 +109,8 @@ fn run_session(
     config: &NativeDecodeConfig,
     rejected: &[NativeDecoderApi],
     attempted: &mut Option<NativeDecoderApi>,
+    direct_nvdec: bool,
+    direct_output: &mut bool,
 ) -> anyhow::Result<()> {
     let stop_control = config.control.clone();
     let mut input = ffmpeg::format::input_with_interrupt_and_dictionary(
@@ -120,8 +145,10 @@ fn run_session(
         input.bit_rate()
     );
 
-    let mut decoder = super::decoder_open::open_decoder(parameters, stream_time_base, rejected)?;
+    let mut decoder =
+        super::decoder_open::open_decoder(parameters, stream_time_base, rejected, direct_nvdec)?;
     *attempted = decoder.hardware.map(|choice| choice.api);
+    *direct_output = decoder.direct_nvdec_output;
     let actual_tier = selected_tier(decoder.hardware);
     let decoder_label = decoder
         .hardware

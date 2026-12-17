@@ -13,6 +13,7 @@ use tracing::{debug, error, warn};
 
 pub(crate) struct VideoPlayerStartRequest {
     pub(crate) path: PathBuf,
+    pub(crate) network_recovery: bool,
     pub(crate) canvas: Option<video::CanvasSource>,
     pub(crate) playlist_blacklist: Option<std::collections::HashSet<PathBuf>>,
     pub(crate) output_name: String,
@@ -44,6 +45,7 @@ pub(crate) fn create_and_start_video_player(
 ) {
     let VideoPlayerStartRequest {
         path,
+        network_recovery,
         canvas,
         playlist_blacklist,
         output_name,
@@ -108,7 +110,7 @@ pub(crate) fn create_and_start_video_player(
                 if let Some(blacklist) = playlist_blacklist.as_ref() {
                     super::check_playlist_blacklist(&path, blacklist)?;
                 }
-                let resolved_source = crate::media_source::resolve_for_playback(&path_str, should_abort)?;
+                let resolved_source = crate::media_source::resolve_for_playback(&path_str, network_recovery, should_abort)?;
                 let candidates = if canvas.is_some() {
                     vec![video::VideoBackendRequest::Auto]
                 } else {

@@ -36,7 +36,7 @@ dependencies = [
 [[package]]
 name = "anima"
 version = "0.1.0"
-source = "git+https://github.com/AkerimC/anima.git?rev=9272f2eb0741017e336aadfc71f819722e874722#9272f2eb0741017e336aadfc71f819722e874722"
+source = "git+https://github.com/AkerimC/anima.git?rev=6162cad3a4be0fdafeaa5c470a25469271b5d95a#6162cad3a4be0fdafeaa5c470a25469271b5d95a"
 dependencies = [
  "ab_glyph",
  "anyhow",

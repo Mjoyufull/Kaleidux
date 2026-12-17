@@ -24,6 +24,10 @@ pub enum NativeDecoderApi {
     MediaCodec,
 }
 
+pub(crate) fn report_native_p010_import_failure() -> bool {
+    false
+}
+
 pub(crate) fn report_native_surface_import_failure() -> bool {
     false
 }

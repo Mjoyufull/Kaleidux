@@ -61,6 +61,7 @@ fn dmabuf_try_clone_preserves_dmabuf_format() {
         frame: NativeDmaBufNv12 {
             surface_id: 7,
             objects,
+            allocation_extent: None,
             planes: [
                 NativeDmaBufPlane {
                     layer_index: 0,

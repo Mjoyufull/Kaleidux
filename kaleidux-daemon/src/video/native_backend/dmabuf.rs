@@ -1,13 +1,11 @@
 use super::capabilities::NativeDecoderApi;
 use super::drm_mapping::map_drm_prime_layout;
 use crate::video::{
-    NativeDmaBufNv12, NativeDmaBufObject, NativeDmaBufPlane, VideoFrame, VideoFrameFormat,
-    VideoFrameStorage,
+    NativeDmaBufFrame, NativeDmaBufPlane, VideoFrame, VideoFrameFormat, VideoFrameStorage,
 };
 use ffmpeg_next::ffi;
 use ffmpeg_next::util::frame::video::Video;
 use std::collections::{HashMap, VecDeque};
-use std::os::fd::{FromRawFd, OwnedFd};
 use std::sync::Arc;
 use tracing::warn;
 
@@ -26,14 +24,7 @@ const fn fourcc(a: u8, b: u8, c: u8, d: u8) -> u32 {
     (a as u32) | ((b as u32) << 8) | ((c as u32) << 16) | ((d as u32) << 24)
 }
 
-const DRM_FORMAT_NV12: u32 = fourcc(b'N', b'V', b'1', b'2');
-
-#[derive(Clone)]
-pub(super) struct CachedSurfaceLayout {
-    pub(super) objects: Arc<[NativeDmaBufObject]>,
-    pub(super) planes: [NativeDmaBufPlane; 2],
-    pub(super) stride: u32,
-}
+pub(super) use crate::video::vaapi_layout::SurfaceLayout as CachedSurfaceLayout;
 
 pub struct NativeSurfaceExporter {
     layouts: HashMap<SurfaceLayoutKey, CachedSurfaceLayout>,
@@ -98,7 +89,7 @@ impl NativeSurfaceExporter {
         }
     }
 
-    pub fn export_hardware_nv12(
+    pub fn export_hardware_yuv(
         &mut self,
         decoded: Video,
         api: NativeDecoderApi,
@@ -106,6 +97,7 @@ impl NativeSurfaceExporter {
         pts_ns: Option<u64>,
         duration_ns: Option<u64>,
     ) -> Result<VideoFrame, (anyhow::Error, Video)> {
+        let p010 = super::native_storage_format(&decoded) == ffmpeg_next::format::Pixel::P010LE;
         let width = decoded.width();
         let height = decoded.height();
         let color = super::native_color_metadata(&decoded);
@@ -150,7 +142,7 @@ impl NativeSurfaceExporter {
             self.layout_order.push_back(layout_key);
             layout.clone()
         } else {
-            let layout = match map_surface_layout(&decoded, api) {
+            let layout = match map_surface_layout(&decoded, api, p010) {
                 Ok(layout) => layout,
                 Err(error) => return Err((error, decoded)),
             };
@@ -164,6 +156,15 @@ impl NativeSurfaceExporter {
             layout
         };
 
+        // Vulkan copies from the two compatible single-plane formats preserve
+        // the P010 bit pattern. A combined multi-plane P010 export requires
+        // its own view/conversion path and is left to hardware transfer.
+        if p010 && !p010_separate_planes(&layout.planes) {
+            return Err((
+                anyhow::anyhow!("P010 export lacks separate R16/GR1616 planes"),
+                decoded,
+            ));
+        }
         let acquire_fence = if api == NativeDecoderApi::VulkanVideo {
             match crate::video::dmabuf::export_implicit_read_fence(&layout.objects) {
                 Ok(fence) => Some(Arc::new(fence)),
@@ -181,22 +182,24 @@ impl NativeSurfaceExporter {
         } else {
             retained
         };
+        let descriptor = NativeDmaBufFrame {
+            surface_id,
+            objects: layout.objects,
+            planes: layout.planes,
+            allocation_extent: None,
+            acquire_fence,
+            drm_syncobj: None,
+        };
         Ok(VideoFrame {
             // Drop the map only after the renderer's copy fence releases storage.
             storage: VideoFrameStorage::Native(owner),
             width,
             height,
             stride: layout.stride,
-            format: VideoFrameFormat::NativeDmaBufNv12 {
-                frame: NativeDmaBufNv12 {
-                    surface_id,
-                    objects: layout.objects,
-                    planes: layout.planes,
-                    // Decoder-native VA surfaces are synchronized before
-                    // export. Vulkan bridge frames carry an explicit fence.
-                    acquire_fence,
-                    drm_syncobj: None,
-                },
+            format: if p010 {
+                VideoFrameFormat::NativeDmaBufP010 { frame: descriptor }
+            } else {
+                VideoFrameFormat::NativeDmaBufNv12 { frame: descriptor }
             },
             session_id,
             pts_ns,
@@ -219,11 +222,20 @@ fn hardware_frames_context_identity(decoded: &Video) -> usize {
     }
 }
 
+fn p010_separate_planes(planes: &[NativeDmaBufPlane; 2]) -> bool {
+    const R16: u32 = fourcc(b'R', b'1', b'6', b' ');
+    const GR1616: u32 = fourcc(b'G', b'R', b'3', b'2');
+    planes[0].drm_fourcc == R16
+        && planes[1].drm_fourcc == GR1616
+        && planes[0].layer_index != planes[1].layer_index
+}
+
 fn map_surface_layout(
     decoded: &Video,
     api: NativeDecoderApi,
+    p010: bool,
 ) -> anyhow::Result<CachedSurfaceLayout> {
-    if api == NativeDecoderApi::Vaapi {
+    if api == NativeDecoderApi::Vaapi && !p010 {
         match export_vaapi_composed_layout(decoded) {
             Ok(layout) => return Ok(layout),
             Err(error) => warn!(
@@ -240,146 +252,18 @@ struct VaapiDeviceContext {
     _driver_quirks: u32,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct VaDrmPrimeObject {
-    fd: i32,
-    size: u32,
-    modifier: u64,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct VaDrmPrimeLayer {
-    drm_format: u32,
-    num_planes: u32,
-    object_index: [u32; 4],
-    offset: [u32; 4],
-    pitch: [u32; 4],
-}
-
-#[repr(C)]
-struct VaDrmPrimeDescriptor {
-    fourcc: u32,
-    width: u32,
-    height: u32,
-    num_objects: u32,
-    objects: [VaDrmPrimeObject; 4],
-    num_layers: u32,
-    layers: [VaDrmPrimeLayer; 4],
-}
-
-impl Default for VaDrmPrimeDescriptor {
-    fn default() -> Self {
-        Self {
-            fourcc: 0,
-            width: 0,
-            height: 0,
-            num_objects: 0,
-            objects: [VaDrmPrimeObject {
-                fd: -1,
-                size: 0,
-                modifier: 0,
-            }; 4],
-            num_layers: 0,
-            layers: [VaDrmPrimeLayer::default(); 4],
-        }
-    }
-}
-
 fn export_vaapi_composed_layout(decoded: &Video) -> anyhow::Result<CachedSurfaceLayout> {
     let (display, surface_id) = vaapi_display_and_surface(decoded)?;
-
-    let mut descriptor = VaDrmPrimeDescriptor::default();
-    // SAFETY: descriptor matches VADRMPRIMESurfaceDescriptor from va_drmcommon.h;
-    // display/surface_id belong to the live FFmpeg VAAPI device and frame.
-    let status = unsafe {
-        libva_sys::vaExportSurfaceHandle(
+    // SAFETY: the decoded frame remains alive and synchronized for export.
+    unsafe {
+        crate::video::vaapi_layout::export_surface_layout(
+            libva_sys::vaExportSurfaceHandle,
             display,
             surface_id,
-            0x4000_0000,
-            libva_sys::VA_EXPORT_SURFACE_READ_ONLY | libva_sys::VA_EXPORT_SURFACE_COMPOSED_LAYERS,
-            std::ptr::addr_of_mut!(descriptor).cast(),
+            crate::video::vaapi_layout::ExportFormat::Nv12Composed,
+            None,
         )
-    };
-    anyhow::ensure!(
-        status == libva_sys::VA_STATUS_SUCCESS as i32,
-        "vaExportSurfaceHandle returned status {status}"
-    );
-
-    // Adopt every descriptor the driver could have written before validating
-    // the remaining metadata. Any later error then closes the exported fds
-    // through OwnedFd instead of leaking decoder-surface handles.
-    let exported_slot_count = usize::try_from(descriptor.num_objects)
-        .unwrap_or(descriptor.objects.len())
-        .min(descriptor.objects.len());
-    let mut exported_fds = descriptor
-        .objects
-        .iter()
-        .take(exported_slot_count)
-        .map(|object| {
-            (object.fd >= 0).then(|| {
-                // SAFETY: vaExportSurfaceHandle transfers each reported fd to
-                // the caller exactly once.
-                unsafe { OwnedFd::from_raw_fd(object.fd) }
-            })
-        })
-        .collect::<Vec<_>>();
-    let object_count = usize::try_from(descriptor.num_objects)
-        .ok()
-        .filter(|count| (1..=4).contains(count))
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "invalid composed VA object count {}",
-                descriptor.num_objects
-            )
-        })?;
-    let mut objects = Vec::with_capacity(object_count);
-    for (object_index, object) in descriptor.objects.iter().take(object_count).enumerate() {
-        let fd = exported_fds[object_index]
-            .take()
-            .ok_or_else(|| anyhow::anyhow!("composed VA export returned an invalid fd"))?;
-        objects.push(NativeDmaBufObject {
-            fd,
-            size: u64::from(object.size),
-            modifier: object.modifier,
-        });
     }
-    anyhow::ensure!(
-        descriptor.num_layers == 1,
-        "composed VA export returned {} layers",
-        descriptor.num_layers
-    );
-    let layer = descriptor.layers[0];
-    anyhow::ensure!(
-        descriptor.fourcc == DRM_FORMAT_NV12 && layer.drm_format == DRM_FORMAT_NV12,
-        "composed VA export is not NV12 (surface={:#010x}, layer={:#010x})",
-        descriptor.fourcc,
-        layer.drm_format
-    );
-    anyhow::ensure!(
-        layer.num_planes == 2,
-        "composed VA NV12 layer returned {} memory planes",
-        layer.num_planes
-    );
-    let planes = std::array::from_fn(|plane_index| NativeDmaBufPlane {
-        layer_index: 0,
-        object_index: layer.object_index[plane_index] as usize,
-        offset: u64::from(layer.offset[plane_index]),
-        pitch: u64::from(layer.pitch[plane_index]),
-        drm_fourcc: layer.drm_format,
-    });
-    anyhow::ensure!(
-        planes
-            .iter()
-            .all(|plane| plane.object_index < objects.len()),
-        "composed VA layer references an invalid object"
-    );
-    Ok(CachedSurfaceLayout {
-        objects: objects.into(),
-        planes,
-        stride: layer.pitch[0],
-    })
 }
 
 fn sync_vaapi_surface(decoded: &Video) -> anyhow::Result<()> {

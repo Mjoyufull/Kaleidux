@@ -87,6 +87,11 @@ impl super::Renderer {
                 self.name, reason
             );
         }
+        if self.p010_staging_size.is_some() {
+            // Imported commands retain the bind group until their queue work
+            // completes. Discard the command cache when its planes change.
+            self.native_dmabuf_interop = None;
+        }
         self.p010_y_texture = None;
         self.p010_uv_texture = None;
         self.p010_y_view = None;

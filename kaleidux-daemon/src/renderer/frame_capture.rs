@@ -65,7 +65,7 @@ impl Renderer {
             anyhow::bail!("Current native frame is not an NV12 DMA-BUF");
         };
         self.write_yuv_uniforms(frame.color, frame.geometry);
-        self.stage_native_dmabuf_nv12(frame, Some(texture), frame.width, frame.height, descriptor)
+        self.stage_native_dmabuf(frame, Some(texture), frame.width, frame.height, descriptor)
             .context("Could not copy the current native video frame")?;
         self.render_final_yuv_to_rgba(texture, YuvFormat::Nv12, LABEL);
         Ok(())

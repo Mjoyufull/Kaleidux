@@ -26,11 +26,13 @@ use capabilities::{build_video_sink_caps, is_nvcodec_decoder_factory};
 
 /// Auto can enter appsink after the preferred decoder fails. Initialize it
 /// once before building a pipeline, including when concurrent loads fall back.
-pub fn initialize_appsink() -> anyhow::Result<()> {
-    static INITIALIZED: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+pub fn initialize_appsink() -> anyhow::Result<std::time::Duration> {
+    static INITIALIZED: std::sync::OnceLock<Result<std::time::Duration, String>> =
+        std::sync::OnceLock::new();
     INITIALIZED
         .get_or_init(|| {
-            let initialize = || -> anyhow::Result<()> {
+            let initialize = || -> anyhow::Result<std::time::Duration> {
+                let started = std::time::Instant::now();
                 gst::init()?;
                 if crate::observability::trace_all::trace_all_enabled() {
                     gst::log::set_active(true);
@@ -39,8 +41,12 @@ pub fn initialize_appsink() -> anyhow::Result<()> {
                 }
                 configure_hw_decoders();
                 validate_selected_video_mode(get_video_mode())?;
-                info!("GStreamer initialized for video.");
-                Ok(())
+                let elapsed = started.elapsed();
+                info!(
+                    "GStreamer initialized for video in {:.1}ms.",
+                    elapsed.as_secs_f64() * 1_000.0
+                );
+                Ok(elapsed)
             };
             initialize().map_err(|error| format!("{error:#}"))
         })
@@ -55,6 +61,11 @@ use bus::BusWatchHandle;
 pub use bus::shutdown_bus_dispatcher;
 #[path = "video/appsink.rs"]
 mod appsink;
+#[path = "video/appsink_vaapi.rs"]
+mod appsink_vaapi;
+#[path = "video/vaapi_layout.rs"]
+mod vaapi_layout;
+pub(crate) use appsink_vaapi::report_import_failure as report_appsink_p010_import_failure;
 #[path = "video/appsink_pool.rs"]
 mod appsink_pool;
 #[path = "video/dmabuf.rs"]
@@ -109,17 +120,19 @@ mod frame_gl;
 #[path = "video/frame_mailbox.rs"]
 mod frame_mailbox;
 pub use frame::{
-    DrmSyncobjFrame, NativeCudaFrame, NativeDmaBufNv12, NativeDmaBufObject, NativeDmaBufPlane,
-    VideoChromaSiting, VideoColorMatrix, VideoColorMetadata, VideoColorPrimaries, VideoColorRange,
-    VideoContentLightMetadata, VideoCropRect, VideoGeometry, VideoMasteringMetadata, VideoRotation,
-    VideoTransfer,
+    DrmSyncobjFrame, NativeCudaFrame, NativeDmaBufFrame, NativeDmaBufNv12, NativeDmaBufObject,
+    NativeDmaBufPlane, VideoChromaSiting, VideoColorMatrix, VideoColorMetadata,
+    VideoColorPrimaries, VideoColorRange, VideoContentLightMetadata, VideoCropRect, VideoGeometry,
+    VideoMasteringMetadata, VideoRotation, VideoTransfer,
 };
 pub use frame::{PlayerEvent, PlayerEventKind, VideoFrame, VideoFrameFormat, VideoFrameStorage};
 pub(crate) use frame_gl::GlExternalFrame;
 pub use frame_mailbox::LatestFrameMailbox;
 pub(crate) use native_backend::report_native_cuda_import_failure;
-pub(crate) use native_backend::report_native_surface_import_failure;
 pub use native_backend::{NativeDecoderApi, NativePathTier};
+pub(crate) use native_backend::{
+    report_native_p010_import_failure, report_native_surface_import_failure,
+};
 
 pub(super) fn env_flag_enabled(key: &str) -> bool {
     std::env::var_os(key)
@@ -461,17 +474,27 @@ impl VideoPlayer {
             }
         }
 
-        initialize_appsink()?;
-        let pipeline_name = if gst::ElementFactory::find("playbin3").is_some() {
-            "playbin3"
-        } else if gst::ElementFactory::find("playbin").is_some() {
-            "playbin"
-        } else {
-            anyhow::bail!("Neither playbin nor playbin3 is available");
-        };
+        metrics.record_gstreamer_init(initialize_appsink()?);
+        // A remote stream can stall in playbin3 before producing its first
+        // frame even when the same URI is playable through playbin. Preserve
+        // normal selection and try the compatible pipeline on network recovery.
+        let pipeline_name =
+            if source.network_recovery && gst::ElementFactory::find("playbin").is_some() {
+                "playbin"
+            } else if gst::ElementFactory::find("playbin3").is_some() {
+                "playbin3"
+            } else if gst::ElementFactory::find("playbin").is_some() {
+                "playbin"
+            } else {
+                anyhow::bail!("Neither playbin nor playbin3 is available");
+            };
         let pipeline = gst::ElementFactory::make(pipeline_name)
             .name("playbin")
             .build()?;
+        info!(
+            "[VIDEO] {}: GStreamer pipeline factory={} network_recovery={}",
+            source_id, pipeline_name, source.network_recovery
+        );
 
         let audio_enabled = audio_enabled_for_volume(volume);
         pipeline.set_property_from_str("flags", playbin_flags_for_volume(volume));

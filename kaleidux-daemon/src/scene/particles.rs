@@ -24,6 +24,23 @@ fn range(data: &Value, default: [f64; 2], limits: [f64; 2]) -> [f64; 2] {
     [from, to]
 }
 
+fn particle_color(value: &Value, default: [f64; 3]) -> [f64; 3] {
+    let value = value.get("value").unwrap_or(value);
+    if let Some(hex) = value.as_str().and_then(|text| text.strip_prefix('#'))
+        && hex.len() == 6
+        && let Ok(rgb) = u32::from_str_radix(hex, 16)
+    {
+        return [16, 8, 0].map(|shift| f64::from((rgb >> shift) & 255) / 255.0);
+    }
+    let color = vector(value).unwrap_or(default);
+    let scale = if color.iter().any(|value| *value > 1.0) {
+        255.0
+    } else {
+        1.0
+    };
+    color.map(|value| (value / scale).clamp(0.0, 1.0))
+}
+
 pub(super) fn emitters(
     name: &str,
     preset: &Value,
@@ -141,15 +158,36 @@ fn emitter(
     let [box_x1, box_y1] = vector::<2>(&source["distancemax"])
         .unwrap_or([radius1; 2])
         .map(|value| value.clamp(0.0, 4096.0));
+    let speed_min = number(&source["speedmin"])
+        .unwrap_or(0.0)
+        .clamp(-4096.0, 4096.0);
+    let speed_max = number(&source["speedmax"])
+        .unwrap_or(speed_min)
+        .clamp(speed_min, 4096.0);
+    let cone = number(&source["cone"]).unwrap_or(0.0).clamp(0.0, 1.0);
     let [x, y] = vector(&object["origin"]).unwrap_or([width * 0.5, height * 0.5]);
     let [ox, oy] = vector(&source["origin"]).unwrap_or([0.0; 2]);
     let velocity = entry(preset, "initializer", "velocityrandom");
-    let [vx0, vy0] = vector(&velocity["min"]).unwrap_or([-16.0, 10.0]);
-    let [vx1, vy1] = vector(&velocity["max"]).unwrap_or([16.0, 42.0]);
-    let [gx, gy] = vector(&entry(preset, "operator", "movement")["gravity"]).unwrap_or([0.0; 2]);
-    let [r, g, b] = vector(&object["color"])
-        .unwrap_or([1.0; 3])
-        .map(|value| value.clamp(0.0, 1.0));
+    let [vx0, vy0] = vector(&velocity["min"]).unwrap_or([0.0; 2]);
+    let [vx1, vy1] = vector(&velocity["max"]).unwrap_or([vx0, vy0]);
+    let movement = entry(preset, "operator", "movement");
+    let moves = !movement.is_null();
+    let [gx, gy] = vector(&movement["gravity"]).unwrap_or([0.0; 2]);
+    let color = entry(preset, "initializer", "colorrandom");
+    let [r0, g0, b0] = particle_color(&color["min"], [1.0; 3]);
+    let [r1, g1, b1] = particle_color(&color["max"], [r0, g0, b0]);
+    let color_exponent = number(&color["exponent"]).unwrap_or(1.0).clamp(0.01, 32.0);
+    let opacity = entry(preset, "initializer", "alpharandom");
+    let alpha_defaults = if opacity.is_null() {
+        [1.0; 2]
+    } else {
+        [0.0, 1.0]
+    };
+    let [a0, a1] = range(opacity, alpha_defaults, [0.0, 1.0]);
+    let alpha_exponent = number(&opacity["exponent"])
+        .unwrap_or(1.0)
+        .clamp(0.01, 32.0);
+    let [r, g, b] = particle_color(&object["color"], [1.0; 3]);
     let alpha = number(&object["alpha"]).unwrap_or(1.0).clamp(0.0, 1.0);
     let textured = bitmap.is_some();
     let texture = bitmap.unwrap_or_else(|| RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])));
@@ -180,6 +218,14 @@ fn emitter(
          const PARTICLE_SIGN: vec2<f32> = vec2<f32>({sign_x:.6}, {:.6});\n\
          const PARTICLE_BOX_MIN: vec2<f32> = vec2<f32>({box_x0:.6}, {box_y0:.6});\n\
          const PARTICLE_BOX_MAX: vec2<f32> = vec2<f32>({box_x1:.6}, {box_y1:.6});\n\
+         const PARTICLE_CONE: f32 = {cone:.6};\n\
+         const PARTICLE_RADIAL_SPEED: vec2<f32> = vec2<f32>({speed_min:.6}, {speed_max:.6});\n\
+         const PARTICLE_MOVEMENT: bool = {moves};\n\
+         const PARTICLE_COLOR_MIN: vec3<f32> = vec3<f32>({r0:.6}, {g0:.6}, {b0:.6});\n\
+         const PARTICLE_COLOR_MAX: vec3<f32> = vec3<f32>({r1:.6}, {g1:.6}, {b1:.6});\n\
+         const PARTICLE_COLOR_EXPONENT: f32 = {color_exponent:.6};\n\
+         const PARTICLE_ALPHA_RANGE: vec2<f32> = vec2<f32>({a0:.6}, {a1:.6});\n\
+         const PARTICLE_ALPHA_EXPONENT: f32 = {alpha_exponent:.6};\n\
          const PARTICLE_MASK: bool = {has_mask};\n\
          const PARTICLE_MASK_SIZE: u32 = {mask_size}u;\n\
          const PARTICLE_MASK_POINTS = array<vec2<f32>, {mask_size}>({spawn_points});\n\
@@ -200,6 +246,16 @@ fn emitter(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn authored_colors_accept_normalized_byte_and_hex_values() {
+        let expected = [1.0, 128.0 / 255.0, 0.0];
+        for value in [json!(expected), json!("255 128 0"), json!("#ff8000")] {
+            assert_eq!(super::particle_color(&value, [0.0; 3]), expected);
+        }
+    }
+
     #[test]
     fn image_emitters_sample_only_opaque_parts_of_the_mask() {
         let mut mask = image::RgbaImage::new(16, 16);

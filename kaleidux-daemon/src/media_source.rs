@@ -20,6 +20,7 @@ const DEFAULT_USER_AGENT: &str = "Mozilla/5.0";
 pub struct PlaybackSource {
     pub(crate) uri: String,
     pub(crate) headers: Vec<(&'static str, String)>,
+    pub(crate) network_recovery: bool,
 }
 
 impl From<&str> for PlaybackSource {
@@ -27,6 +28,7 @@ impl From<&str> for PlaybackSource {
         Self {
             uri: uri.to_owned(),
             headers: Vec::new(),
+            network_recovery: false,
         }
     }
 }
@@ -67,14 +69,19 @@ impl PlaybackSource {
 
 pub(crate) fn resolve_for_playback(
     input: &str,
+    network_recovery: bool,
     should_abort: impl Fn() -> bool,
 ) -> anyhow::Result<PlaybackSource> {
     #[cfg(not(feature = "network-sources"))]
-    let _ = &should_abort;
+    let _ = (&should_abort, network_recovery);
     match MediaSource::parse(input)? {
         MediaSource::Network(uri) => {
             #[cfg(feature = "network-sources")]
-            return network::resolve(&uri, should_abort);
+            {
+                let mut source = network::resolve(&uri, network_recovery, should_abort)?;
+                source.network_recovery = network_recovery;
+                Ok(source)
+            }
             #[cfg(not(feature = "network-sources"))]
             anyhow::bail!("Network sources are disabled: {}", uri);
         }

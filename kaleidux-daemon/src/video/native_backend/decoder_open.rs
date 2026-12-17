@@ -9,6 +9,7 @@ use tracing::{debug, info};
 pub(super) struct DecoderInstance {
     pub(super) decoder: ffmpeg::decoder::Video,
     pub(super) hardware: Option<HardwareDecoderChoice>,
+    pub(super) direct_nvdec_output: bool,
     _format_selection: Option<Box<HardwareFormatSelection>>,
 }
 
@@ -35,11 +36,24 @@ pub(super) fn open_decoder(
     parameters: ffmpeg::codec::Parameters,
     stream_time_base: ffmpeg::Rational,
     rejected: &[super::capabilities::NativeDecoderApi],
+    direct_nvdec: bool,
 ) -> anyhow::Result<DecoderInstance> {
     let codec = ffmpeg::decoder::find(parameters.id()).ok_or(ffmpeg::Error::DecoderNotFound)?;
     for (hardware_codec, choice) in hardware_decoder_choices(parameters.id()) {
         if !rejected.contains(&choice.api) {
-            match open_hardware_decoder(&parameters, hardware_codec, stream_time_base, choice) {
+            let direct_output = direct_nvdec
+                && choice.api == super::capabilities::NativeDecoderApi::Nvdec
+                && super::decode::surface_export_enabled(choice.api);
+            let opened = open_hardware_decoder(
+                &parameters, hardware_codec, stream_time_base, choice, direct_output,
+            ).or_else(|error| {
+                if !direct_output {
+                    return Err(error);
+                }
+                debug!("[NATIVE-CAPS] direct NVDEC output could not initialize ({error:#}); retrying with copied surfaces");
+                open_hardware_decoder(&parameters, hardware_codec, stream_time_base, choice, false)
+            });
+            match opened {
                 Ok(decoder) => return Ok(decoder),
                 Err(error) => debug!(
                     "[NATIVE-CAPS] candidate={} preferred={} rejected={error:#}",
@@ -60,6 +74,7 @@ pub(super) fn open_decoder(
     Ok(DecoderInstance {
         decoder: decoder.open_as(codec)?.video()?,
         hardware: None,
+        direct_nvdec_output: false,
         _format_selection: None,
     })
 }
@@ -92,6 +107,7 @@ fn open_hardware_decoder(
     codec: ffmpeg::Codec,
     stream_time_base: ffmpeg::Rational,
     choice: HardwareDecoderChoice,
+    direct_nvdec_output: bool,
 ) -> anyhow::Result<DecoderInstance> {
     let mut device = create_device(choice).map_err(anyhow::Error::msg)?;
     let mut selection = HardwareFormatSelection::new(choice);
@@ -119,21 +135,30 @@ fn open_hardware_decoder(
         (*context_ptr).opaque =
             selection.as_mut() as *mut HardwareFormatSelection as *mut std::ffi::c_void;
         (*context_ptr).get_format = Some(select_hardware_format);
+        if direct_nvdec_output {
+            // FFmpeg's copied-output path inserts an extra device copy. The
+            // direct path retains the decoder surface through its AVFrame.
+            // Reserve room for the mailbox, preroll and CUDA copy leases.
+            (*context_ptr).hwaccel_flags |= ffi::AV_HWACCEL_FLAG_UNSAFE_OUTPUT;
+            (*context_ptr).extra_hw_frames = 4;
+        }
     }
     debug_assert!(device.is_null());
     let mut decoder = context.decoder();
     decoder.set_packet_time_base(stream_time_base);
     let decoder = decoder.open_as(codec)?.video()?;
     info!(
-        "[NATIVE-CAPS] selected={} hw_format={} preferred={} current_bridge={}",
+        "[NATIVE-CAPS] selected={} hw_format={} preferred={} current_bridge={} direct_nvdec_output={}",
         choice.api.label(),
         pixel_format_name(choice.pixel_format),
         choice.api.preferred_tier().label(),
-        super::decode::selected_tier(Some(choice)).label()
+        super::decode::selected_tier(Some(choice)).label(),
+        direct_nvdec_output
     );
     Ok(DecoderInstance {
         decoder,
         hardware: Some(choice),
+        direct_nvdec_output,
         _format_selection: Some(selection),
     })
 }

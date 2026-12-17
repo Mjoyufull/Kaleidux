@@ -204,13 +204,18 @@ impl super::Renderer {
         let (cuda_copy_duration, cuda_sync_duration, used_timeline) = {
             let ci_guard = self.ctx.cuda_interop.lock();
             let ci = ci_guard.as_ref().unwrap();
+            let producer_wait_start = Instant::now();
             if let Err(error) = ci.wait_for_source(guard.as_ref().expect("CUDA guard is live")) {
                 error!(
                     "[VIDEO] {}: CUDA producer dependency failed: {error}",
                     self.name
                 );
+                self.ctx
+                    .cuda_interop_failed
+                    .store(true, std::sync::atomic::Ordering::Release);
                 return false;
             }
+            let producer_wait_duration = producer_wait_start.elapsed();
             let cache = self.cuda_textures.as_mut().unwrap();
 
             let uv_row_bytes = (uv_width * 2) as usize;
@@ -315,7 +320,11 @@ impl super::Renderer {
                 cuda_sync_duration = sync_start.elapsed();
                 false
             };
-            (cuda_copy_duration, cuda_sync_duration, used_timeline)
+            (
+                cuda_copy_duration,
+                cuda_sync_duration + producer_wait_duration,
+                used_timeline,
+            )
         };
 
         drop(guard);

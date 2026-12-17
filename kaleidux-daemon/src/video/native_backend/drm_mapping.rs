@@ -88,7 +88,7 @@ pub(super) fn map_drm_prime_layout(
     }
     let planes: [NativeDmaBufPlane; 2] = planes.try_into().map_err(|planes: Vec<_>| {
         anyhow::anyhow!(
-            "NV12 DRM PRIME export returned {} planes instead of 2",
+            "Two-plane DRM PRIME export returned {} planes instead of 2",
             planes.len()
         )
     })?;
@@ -99,6 +99,7 @@ pub(super) fn map_drm_prime_layout(
             objects: objects.into(),
             planes,
             stride,
+            allocation_extent: None,
         },
         mapped,
     ))

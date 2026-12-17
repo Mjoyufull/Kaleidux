@@ -17,7 +17,7 @@ impl super::Renderer {
                 self.metrics.as_deref(),
             );
             self.write_yuv_uniforms(frame.color, frame.geometry);
-            if self.upload_frame_native_dmabuf_nv12(
+            if self.upload_frame_native_dmabuf(
                 &frame,
                 Some(&output),
                 frame.width,

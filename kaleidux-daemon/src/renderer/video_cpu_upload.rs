@@ -215,44 +215,7 @@ impl super::Renderer {
             return false;
         }
         let (uv_width, uv_height) = chroma_plane_extent(width, height);
-        if self.p010_staging_size != Some((width, height)) {
-            self.p010_y_view = None;
-            self.p010_uv_view = None;
-            let y_tex = self.ctx.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("P010 Y Plane"),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::R16Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            let uv_tex = self.ctx.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("P010 UV Plane"),
-                size: wgpu::Extent3d {
-                    width: uv_width,
-                    height: uv_height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rg16Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            self.p010_y_view = Some(y_tex.create_view(&wgpu::TextureViewDescriptor::default()));
-            self.p010_uv_view = Some(uv_tex.create_view(&wgpu::TextureViewDescriptor::default()));
-            self.p010_y_texture = Some(y_tex);
-            self.p010_uv_texture = Some(uv_tex);
-            self.p010_staging_size = Some((width, height));
-            self.create_p010_final_bind_group();
-        }
+        self.prepare_p010_staging(width, height);
 
         let uploaded = frame.storage.with_readable_planes(
             [(0, y_stride), (uv_offset as usize, uv_stride)],
@@ -303,6 +266,49 @@ impl super::Renderer {
             self.render_p010_to_rgba(output);
             self.active_yuv_source = None;
         }
+        true
+    }
+
+    pub(super) fn prepare_p010_staging(&mut self, width: u32, height: u32) -> bool {
+        if self.p010_staging_size == Some((width, height)) {
+            return false;
+        }
+        self.release_p010_staging("P010 dimensions changed");
+        let (uv_width, uv_height) = chroma_plane_extent(width, height);
+        let y_tex = self.ctx.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("P010 Y Plane"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R16Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let uv_tex = self.ctx.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("P010 UV Plane"),
+            size: wgpu::Extent3d {
+                width: uv_width,
+                height: uv_height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rg16Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        self.p010_y_view = Some(y_tex.create_view(&wgpu::TextureViewDescriptor::default()));
+        self.p010_uv_view = Some(uv_tex.create_view(&wgpu::TextureViewDescriptor::default()));
+        self.p010_y_texture = Some(y_tex);
+        self.p010_uv_texture = Some(uv_tex);
+        self.p010_staging_size = Some((width, height));
+        self.create_p010_final_bind_group();
         true
     }
 

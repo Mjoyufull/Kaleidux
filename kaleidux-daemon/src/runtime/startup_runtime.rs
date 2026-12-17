@@ -1,7 +1,7 @@
 //! Applies startup barrier decisions to display-loop-owned renderers and content sessions.
 
 use crate::content::switch::{
-    ContentSwitchContext, ContentSwitchRequest, switch_wallpaper_content,
+    ContentLoadMode, ContentSwitchContext, ContentSwitchRequest, switch_wallpaper_content,
 };
 use crate::image::runtime_cache::ordered_pending_content_switches;
 use crate::main_loop::MainLoopContext;
@@ -32,7 +32,7 @@ impl MainLoopContext {
         self.load_content_changes(
             HashMap::from([(name.to_owned(), (path, kind))]),
             prefix,
-            false,
+            ContentLoadMode::Normal,
         );
     }
 
@@ -56,14 +56,14 @@ impl MainLoopContext {
         if initial_changes.is_empty() {
             warn!("[STARTUP] No initial content changes - wallpapers may not load!");
         }
-        self.load_content_changes(initial_changes, "STARTUP", true);
+        self.load_content_changes(initial_changes, "STARTUP", ContentLoadMode::Startup);
     }
 
     pub(crate) fn load_content_changes(
         &mut self,
         changes: HashMap<String, (std::path::PathBuf, crate::queue::ContentType)>,
         log_prefix: &'static str,
-        arm_barrier: bool,
+        mode: ContentLoadMode,
     ) {
         let batch_id = rand::random::<u64>();
         let mut startup_outputs = Vec::new();
@@ -87,6 +87,7 @@ impl MainLoopContext {
                     shared_image_target: change.shared_image_target,
                     transition_override: None,
                     workshop_properties: None,
+                    network_recovery: matches!(mode, ContentLoadMode::NetworkRecovery),
                     log_prefix,
                 },
                 ContentSwitchContext {
@@ -108,7 +109,7 @@ impl MainLoopContext {
                 },
             );
         }
-        if arm_barrier && !startup_outputs.is_empty() {
+        if matches!(mode, ContentLoadMode::Startup) && !startup_outputs.is_empty() {
             self.arm_startup_present_barrier(batch_id, startup_outputs);
         }
     }

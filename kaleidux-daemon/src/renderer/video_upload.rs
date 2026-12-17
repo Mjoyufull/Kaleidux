@@ -108,6 +108,7 @@ impl super::Renderer {
                 | crate::video::VideoFrameFormat::CudaNv12 { .. }
                 | crate::video::VideoFrameFormat::DmaBufNv12 { .. }
                 | crate::video::VideoFrameFormat::NativeDmaBufNv12 { .. }
+                | crate::video::VideoFrameFormat::NativeDmaBufP010 { .. }
         ) && !self.transition_active
             && !self.has_previous_texture();
 
@@ -174,6 +175,9 @@ impl super::Renderer {
                 }
                 crate::video::VideoFrameFormat::Nv12 { .. } => "NV12 CPU upload",
                 crate::video::VideoFrameFormat::P010 { .. } => "P010 10-bit CPU upload",
+                crate::video::VideoFrameFormat::NativeDmaBufP010 { .. } => {
+                    "cached DMA-BUF P010 single-GPU-copy"
+                }
                 crate::video::VideoFrameFormat::I420 { .. } => "I420 CPU upload",
                 crate::video::VideoFrameFormat::Rgba => "RGBA CPU upload (legacy)",
                 crate::video::VideoFrameFormat::GlExternalRgba { .. } => {
@@ -211,6 +215,14 @@ impl super::Renderer {
             crate::video::VideoFrameFormat::NativeDmaBufNv12 { .. } => {
                 self.release_i420_staging("native dmabuf frame path");
                 self.release_p010_staging("native dmabuf frame path");
+                self.release_cuda_cache();
+                self.release_dmabuf_cache();
+            }
+            crate::video::VideoFrameFormat::NativeDmaBufP010 { .. } => {
+                if self.nv12_staging_size.is_some() {
+                    self.release_nv12_staging("native P010 frame path");
+                }
+                self.release_i420_staging("native P010 frame path");
                 self.release_cuda_cache();
                 self.release_dmabuf_cache();
             }
@@ -294,7 +306,7 @@ impl super::Renderer {
                 unreachable!("external GL frames return before allocating an upload texture");
             }
             crate::video::VideoFrameFormat::DmaBufNv12 { frame: dmabuf } => {
-                let uploaded = self.upload_frame_native_dmabuf_nv12(
+                let uploaded = self.upload_frame_native_dmabuf(
                     frame,
                     texture.as_ref(),
                     source_width,
@@ -309,14 +321,22 @@ impl super::Renderer {
             }
             crate::video::VideoFrameFormat::NativeDmaBufNv12 {
                 frame: native_dmabuf,
+            }
+            | crate::video::VideoFrameFormat::NativeDmaBufP010 {
+                frame: native_dmabuf,
             } => {
-                let uploaded = self.upload_frame_native_dmabuf_nv12(
+                let origin = if frame.storage.gstreamer_buffer().is_some() {
+                    super::YuvOrigin::DmaBuf
+                } else {
+                    super::YuvOrigin::NativeDmaBuf
+                };
+                let uploaded = self.upload_frame_native_dmabuf(
                     frame,
                     texture.as_ref(),
                     source_width,
                     source_height,
                     native_dmabuf,
-                    super::YuvOrigin::NativeDmaBuf,
+                    origin,
                 );
                 if !uploaded {
                     warn!("[VIDEO] native DMA-BUF import failed");

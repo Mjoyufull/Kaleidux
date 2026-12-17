@@ -237,10 +237,19 @@ fn native_geometry(frame: &ffmpeg_next::util::frame::video::Video) -> crate::vid
 }
 
 static NATIVE_SURFACE_IMPORT_FAILED: AtomicBool = AtomicBool::new(false);
+static NATIVE_P010_IMPORT_FAILED: AtomicBool = AtomicBool::new(false);
 static NATIVE_CUDA_IMPORT_FAILED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn native_surface_import_available() -> bool {
     !NATIVE_SURFACE_IMPORT_FAILED.load(Ordering::Acquire)
+}
+
+pub(crate) fn native_p010_import_available() -> bool {
+    !NATIVE_P010_IMPORT_FAILED.load(Ordering::Acquire)
+}
+
+pub(crate) fn report_native_p010_import_failure() -> bool {
+    !NATIVE_P010_IMPORT_FAILED.swap(true, Ordering::AcqRel)
 }
 
 pub(crate) fn native_cuda_import_available() -> bool {

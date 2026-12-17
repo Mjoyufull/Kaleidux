@@ -11,7 +11,7 @@ mod retirement;
 #[path = "native_dmabuf_interop/source_cache.rs"]
 mod source_cache;
 
-use crate::video::{NativeDmaBufNv12, VideoFrameStorage};
+use crate::video::{NativeDmaBufFrame, VideoFrameStorage};
 use ash::vk;
 use copy::raw_texture_handle;
 use import::import_producer_fence;
@@ -24,6 +24,9 @@ struct CachedSource {
     imported: import::ImportedSource,
     last_used: u64,
     staging_destinations: Option<(vk::Image, vk::Image)>,
+    // The bind group owns both destination views. GPU retirement therefore
+    // retains their backing WGPU images even if the renderer replaces them.
+    staging_bind_group: Option<Arc<wgpu::BindGroup>>,
     command_buffer: vk::CommandBuffer,
     fence: vk::Fence,
     acquire_semaphore: vk::Semaphore,
@@ -128,14 +131,15 @@ impl NativeDmaBufInterop {
         })
     }
 
-    pub(super) fn copy_nv12_to_staging(
+    pub(super) fn copy_yuv_to_staging(
         &mut self,
         ctx: &super::WgpuContext,
-        descriptor: &NativeDmaBufNv12,
+        descriptor: &NativeDmaBufFrame,
         session_id: u64,
         owner: VideoFrameStorage,
         y_destination: &wgpu::Texture,
         uv_destination: &wgpu::Texture,
+        staging_bind_group: &Arc<wgpu::BindGroup>,
         width: u32,
         height: u32,
     ) -> anyhow::Result<bool> {
@@ -185,6 +189,16 @@ impl NativeDmaBufInterop {
                 .reset_fences(std::slice::from_ref(&source.fence))
                 .map_err(|error| anyhow::anyhow!("resetting DMA-BUF copy fence: {error:?}"))?;
             source.fence_in_flight = false;
+        }
+
+        // The previous copy's fence was checked above. Keep its replacement
+        // destinations alive before recording and submitting another copy.
+        if source
+            .staging_bind_group
+            .as_ref()
+            .is_none_or(|previous| !Arc::ptr_eq(previous, staging_bind_group))
+        {
+            source.staging_bind_group = Some(staging_bind_group.clone());
         }
 
         // Imported producer contents enter in GENERAL. The linear-copy target
@@ -249,14 +263,14 @@ impl NativeDmaBufInterop {
     pub(super) fn copy_nv12_to_linear_wayland(
         &mut self,
         ctx: &super::WgpuContext,
-        descriptor: &NativeDmaBufNv12,
+        descriptor: &NativeDmaBufFrame,
         session_id: u64,
         owner: VideoFrameStorage,
         width: u32,
         height: u32,
         drm_syncobj: bool,
         explicit_sync: bool,
-    ) -> anyhow::Result<Option<(NativeDmaBufNv12, bool)>> {
+    ) -> anyhow::Result<Option<(NativeDmaBufFrame, bool)>> {
         if self.active_session_id != Some(session_id) {
             self.clear_sources()?;
             self.active_session_id = Some(session_id);

@@ -25,6 +25,7 @@ impl Drop for ResolverProcess {
 
 pub(crate) fn resolve(
     uri: &str,
+    verify_formats: bool,
     should_abort: impl Fn() -> bool,
 ) -> anyhow::Result<PlaybackSource> {
     if !is_youtube(uri) {
@@ -50,6 +51,11 @@ pub(crate) fn resolve(
         "--format",
         &format,
     ]);
+    if verify_formats {
+        // The first stream can be rejected after resolution. Ask yt-dlp to
+        // select an available format on the existing one-shot recovery.
+        command.arg("--check-formats");
+    }
     if let Ok(browser) = std::env::var("KLD_YTDLP_COOKIES_FROM_BROWSER") {
         command.args(["--cookies-from-browser", &browser]);
     }
@@ -143,7 +149,11 @@ fn parse_resolution(bytes: &[u8]) -> anyhow::Result<PlaybackSource> {
             }
         }
     }
-    Ok(PlaybackSource { uri, headers })
+    Ok(PlaybackSource {
+        uri,
+        headers,
+        network_recovery: false,
+    })
 }
 
 fn is_youtube(uri: &str) -> bool {
