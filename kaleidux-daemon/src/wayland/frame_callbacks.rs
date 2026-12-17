@@ -32,7 +32,6 @@ pub(crate) fn process_frame_callbacks(
     backend: &mut crate::wayland::WaylandBackend,
     qh: &QueueHandle<crate::wayland::WaylandBackend>,
     conn: &Connection,
-    power_monitor: &crate::hyprland_power::HyprlandPowerMonitor,
     callback_flush_needed: &mut bool,
     loop_start: Instant,
 ) {
@@ -41,7 +40,7 @@ pub(crate) fn process_frame_callbacks(
     let frame_ready_names: Vec<String> = backend.frame_callback_ready.drain().collect();
     for name in frame_ready_names {
         ctx.metrics.record_wayland_callback_wake();
-        if !power_monitor.is_powered(&name) {
+        if ctx.powered_off_outputs.contains(&name) {
             if let Some(renderer) = ctx.renderers.get_mut(&name) {
                 renderer.frame_callback_pending = false;
                 renderer.last_frame_request = None;
@@ -165,7 +164,7 @@ pub(crate) fn process_frame_callbacks(
         })
         .unwrap_or_default();
     for (name, r) in ctx.renderers.iter_mut() {
-        if !power_monitor.is_powered(name) {
+        if ctx.powered_off_outputs.contains(name) {
             continue;
         }
         let barrier_blocks = blocked_outputs.contains(name);

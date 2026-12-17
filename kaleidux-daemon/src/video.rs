@@ -358,7 +358,7 @@ impl VideoPlayer {
     }
 
     pub fn new(
-        uri: &str,
+        source: &crate::media_source::PlaybackSource,
         source_id: Arc<String>,
         session_id: u64,
         volume: f64,
@@ -373,6 +373,7 @@ impl VideoPlayer {
         mpv_composed_target: Option<MpvComposedVideoTarget>,
         playback_window: Option<crate::media_source::PlaybackWindow>,
     ) -> anyhow::Result<Self> {
+        let uri = source.uri.as_str();
         let creation_start = std::time::Instant::now();
         let mut resolved_backend_request = resolve_video_backend_request(backend_request);
         capabilities::validate_video_mode_backend(get_video_mode(), resolved_backend_request)?;
@@ -392,7 +393,7 @@ impl VideoPlayer {
         }
         if matches!(resolved_backend_request, VideoBackendRequest::ForceFfmpeg) {
             let native_result = Self::new_native(
-                uri,
+                source,
                 source_id.clone(),
                 session_id,
                 volume,
@@ -430,7 +431,7 @@ impl VideoPlayer {
         }
         if matches!(resolved_backend_request, VideoBackendRequest::ForceMpv) {
             let mpv_result = Self::new_mpv(
-                uri,
+                source,
                 source_id.clone(),
                 session_id,
                 volume,
@@ -475,10 +476,26 @@ impl VideoPlayer {
         let audio_enabled = audio_enabled_for_volume(volume);
         pipeline.set_property_from_str("flags", playbin_flags_for_volume(volume));
         pipeline.set_property("message-forward", true);
-        pipeline.connect("source-setup", false, |values| {
+        let http_source = source.clone();
+        pipeline.connect("source-setup", false, move |values| {
             if let Ok(source) = values[1].get::<gst::Element>() {
                 if source.find_property("user-agent").is_some() {
-                    source.set_property("user-agent", "Mozilla/5.0");
+                    source.set_property("user-agent", http_source.user_agent());
+                }
+                if !http_source.headers.is_empty()
+                    && source
+                        .find_property("extra-headers")
+                        .is_some_and(|property| {
+                            property.value_type() == gst::Structure::static_type()
+                        })
+                {
+                    let mut headers = gst::Structure::new_empty("http-headers");
+                    for (name, value) in http_source.extra_headers() {
+                        headers.set(name, value);
+                    }
+                    if headers.n_fields() != 0 {
+                        source.set_property("extra-headers", headers);
+                    }
                 }
                 if source
                     .find_property("timeout")
@@ -559,7 +576,7 @@ impl VideoPlayer {
         }
 
         let player = Self {
-            source_uri: uri.to_string(),
+            source_uri: source.uri.clone(),
             pipeline: Some(pipeline),
             appsink: Some(appsink),
             mpv: None,
@@ -586,7 +603,7 @@ impl VideoPlayer {
 
     #[allow(clippy::too_many_arguments)]
     fn new_mpv(
-        uri: &str,
+        source: &crate::media_source::PlaybackSource,
         source_id: Arc<String>,
         session_id: u64,
         volume: f64,
@@ -601,7 +618,7 @@ impl VideoPlayer {
         playback_window: Option<crate::media_source::PlaybackWindow>,
     ) -> anyhow::Result<Self> {
         let mpv = mpv_backend::MpvPlayer::new(
-            uri,
+            source,
             source_id.clone(),
             session_id,
             volume,
@@ -618,7 +635,7 @@ impl VideoPlayer {
         let backend_kind = VideoBackendKind::Mpv;
         metrics.record_video_backend_session(backend_kind);
         let player = Self {
-            source_uri: uri.to_string(),
+            source_uri: source.uri.clone(),
             pipeline: None,
             appsink: None,
             mpv: Some(mpv),
@@ -645,7 +662,7 @@ impl VideoPlayer {
 
     #[allow(clippy::too_many_arguments)]
     fn new_native(
-        uri: &str,
+        source: &crate::media_source::PlaybackSource,
         source_id: Arc<String>,
         session_id: u64,
         volume: f64,
@@ -658,7 +675,7 @@ impl VideoPlayer {
         playback_window: Option<crate::media_source::PlaybackWindow>,
     ) -> anyhow::Result<Self> {
         let native = native_backend::NativePlayer::new(
-            uri,
+            source,
             source_id.clone(),
             session_id,
             volume,
@@ -673,7 +690,7 @@ impl VideoPlayer {
         let backend_kind = VideoBackendKind::Ffmpeg;
         metrics.record_video_backend_session(backend_kind);
         let player = Self {
-            source_uri: uri.to_string(),
+            source_uri: source.uri.clone(),
             pipeline: None,
             appsink: None,
             mpv: None,

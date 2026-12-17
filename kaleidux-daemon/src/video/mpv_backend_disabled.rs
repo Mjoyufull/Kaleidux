@@ -10,7 +10,7 @@ pub struct MpvPlayer;
 impl MpvPlayer {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        _uri: &str,
+        _source: &crate::media_source::PlaybackSource,
         _source_id: Arc<String>,
         _session_id: u64,
         _volume: f64,

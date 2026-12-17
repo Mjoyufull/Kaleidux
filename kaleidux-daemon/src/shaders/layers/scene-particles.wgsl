@@ -19,14 +19,27 @@ fn kld_vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
     var corners = array<vec2<f32>, 6>(vec2<f32>(0, 0), vec2<f32>(0, 1), vec2<f32>(1, 0),
         vec2<f32>(1, 0), vec2<f32>(0, 1), vec2<f32>(1, 1));
     let uv = corners[vertex];
-    let now = frame.seconds - f32(instance) / PARTICLE_RATE;
-    let cycle = floor(now / PARTICLE_CYCLE);
-    let id = u32(max(0.0, cycle)) * 383u + instance * 97u + 11u;
-    let elapsed = now - cycle * PARTICLE_CYCLE;
+    let now = frame.seconds - PARTICLE_DELAY;
+    var birth = 0.0;
+    var cycle = 0.0;
+    let starts_in_burst = instance < PARTICLE_BURST;
+    let in_burst = starts_in_burst && now < PARTICLE_LIFE.y;
+    if !in_burst && PARTICLE_INTERVAL > 0.0 {
+        let lane = (PARTICLE_COUNT + instance - PARTICLE_BURST) % PARTICLE_COUNT;
+        var first_birth = f32(lane) * PARTICLE_INTERVAL;
+        if starts_in_burst && first_birth < PARTICLE_LIFE.y {
+            first_birth += PARTICLE_CYCLE;
+        }
+        cycle = floor((now - first_birth) / PARTICLE_CYCLE);
+        birth = first_birth + max(0.0, cycle) * PARTICLE_CYCLE;
+    }
+    let id = u32(max(0.0, cycle)) * 383u + instance * 97u + select(11u, 59u, in_burst);
+    let elapsed = now - birth;
     let lifetime = mix(PARTICLE_LIFE.x, PARTICLE_LIFE.y, seed(id));
     var result: ParticleVertex;
     result.uv = uv;
-    if now < 0.0 || elapsed >= lifetime {
+    if elapsed < 0.0 || elapsed >= lifetime || (!in_burst && PARTICLE_INTERVAL == 0.0)
+        || (PARTICLE_DURATION > 0.0 && birth >= PARTICLE_DURATION) {
         result.position = vec4<f32>(2.0, 2.0, 0.0, 1.0);
         result.opacity = 0.0;
         return result;
@@ -39,6 +52,10 @@ fn kld_vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
         offset = spread * vec2(select(-1.0, 1.0, seed(id + 31u) < 0.5),
             select(-1.0, 1.0, seed(id + 37u) < 0.5));
     }
+    if !PARTICLE_BOX {
+        offset = select(offset, abs(offset) * PARTICLE_SIGN, PARTICLE_SIGN != vec2<f32>(0.0));
+    }
+    offset *= PARTICLE_DIRECTIONS;
     let velocity = mix(PARTICLE_VELOCITY_MIN, PARTICLE_VELOCITY_MAX, vec2<f32>(seed(id + 19u), seed(id + 23u)));
     let size = mix(PARTICLE_SIZE.x, PARTICLE_SIZE.y, seed(id + 27u));
     var origin = PARTICLE_ORIGIN + offset;

@@ -77,7 +77,7 @@ impl super::Renderer {
         self.span_view.is_none()
             && !self.layers.requires_composition()
             && self.margin == [0; 4]
-            && !self.pause_on_fullscreen
+            && !self.steady_video_uses_frame_callbacks()
             && self.valid_content_type == crate::queue::ContentType::Video
             && !self.transition_active
             && !self.content_swap_pending

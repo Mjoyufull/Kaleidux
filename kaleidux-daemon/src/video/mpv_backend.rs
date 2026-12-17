@@ -70,7 +70,7 @@ pub struct MpvPlayer {
 impl MpvPlayer {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        uri: &str,
+        source: &crate::media_source::PlaybackSource,
         source_id: Arc<String>,
         session_id: u64,
         volume: f64,
@@ -84,6 +84,7 @@ impl MpvPlayer {
         start_time: Instant,
         playback_window: Option<crate::media_source::PlaybackWindow>,
     ) -> anyhow::Result<Self> {
+        let uri = source.uri.as_str();
         if MpvRenderApiRequest::from_env() == MpvRenderApiRequest::ComposedGl
             && composed_target.is_none()
         {
@@ -121,7 +122,20 @@ impl MpvPlayer {
             apply_fast_gpu_options(&init);
             #[cfg(feature = "network-sources")]
             if uri.starts_with("https://") || uri.starts_with("http://") {
-                init.set_option("user-agent", crate::media_source::network::USER_AGENT)?;
+                init.set_option("user-agent", source.user_agent())?;
+                let headers = source
+                    .extra_headers()
+                    .map(|(name, value)| {
+                        // mpv treats an escaped comma as part of the field. A
+                        // space keeps a final backslash from escaping the separator.
+                        let padding = if value.ends_with('\\') { " " } else { "" };
+                        format!("{name}: {}{padding}", value.replace(',', "\\,"))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                if !headers.is_empty() {
+                    init.set_option("http-header-fields", headers)?;
+                }
             }
             if let Err(error) = init.set_option("sws-fast", true) {
                 warn!("[VIDEO] libmpv ignored sws-fast option: {}", error);

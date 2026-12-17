@@ -272,7 +272,7 @@ pub struct NativePlayer {
 impl NativePlayer {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        uri: &str,
+        source: &crate::media_source::PlaybackSource,
         source_id: Arc<String>,
         session_id: u64,
         volume: f64,
@@ -287,7 +287,7 @@ impl NativePlayer {
         let worker_name = native_thread_name(source_id.as_ref(), session_id);
         let (shared, first_frame_rx) =
             shared_decode::SharedDecodeSession::acquire(shared_decode::AcquireRequest {
-                uri: uri.to_string(),
+                source: source.clone(),
                 source_id: source_id.clone(),
                 session_id,
                 mailbox: mailbox.clone(),

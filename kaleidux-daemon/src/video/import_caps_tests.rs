@@ -51,7 +51,7 @@ fn appsink_dma_import_failure_recovers_to_system_memory() {
     let prepared_gpu_player = {
         let (events, _) = tokio::sync::mpsc::channel(8);
         crate::video::VideoPlayer::new(
-            path.to_str().unwrap(),
+            &path.to_str().unwrap().into(),
             std::sync::Arc::new("test".into()),
             10,
             0.0,
@@ -78,7 +78,7 @@ fn appsink_dma_import_failure_recovers_to_system_memory() {
         assert!(prepared_gpu_player.needs_appsink_import_retry());
         let (events, _) = tokio::sync::mpsc::channel(8);
         let prepared_cpu_player = crate::video::VideoPlayer::new(
-            prepared_gpu_player.source_uri(),
+            &prepared_gpu_player.source_uri().into(),
             std::sync::Arc::new("test".into()),
             11,
             0.0,

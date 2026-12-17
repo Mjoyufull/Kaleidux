@@ -66,8 +66,9 @@ margin = [0, 0, 0, 0]
 # Repeat images at their prepared pixel size instead of scaling them to cover.
 tile = false
 
-# On Wayland, pace steady video with compositor frame callbacks. On X11,
-# suspend outputs fully covered by the focused fullscreen window.
+# Suspend the output containing an active fullscreen window. Wayland uses
+# compositor window state when available and frame callbacks otherwise.
+# X11 uses the focused EWMH window's fullscreen state and geometry.
 pause-on-fullscreen = false
 
 

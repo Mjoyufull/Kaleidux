@@ -238,7 +238,7 @@ impl super::Renderer {
     }
 
     pub fn should_hold_video_frame_for_callback(&self) -> bool {
-        self.pause_on_fullscreen
+        self.steady_video_uses_frame_callbacks()
             && self.valid_content_type == crate::queue::ContentType::Video
             && self.has_current_texture()
             && !self.content_swap_pending
@@ -251,7 +251,7 @@ impl super::Renderer {
     }
 
     pub(crate) fn steady_video_uses_frame_callbacks(&self) -> bool {
-        self.pause_on_fullscreen
+        self.pause_on_fullscreen && !self.wayland_fullscreen_tracking
     }
 
     pub fn needs_wayland_immediate_work(&self) -> bool {

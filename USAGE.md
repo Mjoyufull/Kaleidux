@@ -162,7 +162,7 @@ kldctl set 'youtu.be/VIDEO_ID'
 
 The normal decoder opens direct HTTP(S) and RTSP(S) media URLs. YouTube addresses are resolved by an installed `yt-dlp`; Kaleidux does not download a full video first. Resolution runs outside the display loop with bounded output, retries and runtime, and cancels when a newer selection supersedes it. Availability, authentication, seekability and codec support depend on the source and decoder. Live streams with no duration use normal playback rather than excerpts. Seeking and looping remote files require a seekable source (normally HTTP range support); MP4 files served without ranges need their index at the start for sequential playback.
 
-`KLD_YTDLP_FORMAT` selects one combined or video-only format. Its default is `best[height<=2160]/bestvideo[height<=2160]`, preferring a combined stream for audio. Separate video/audio URL pairs are rejected. `KLD_YTDLP_COOKIES_FROM_BROWSER=firefox` passes browser-cookie selection to yt-dlp. Resolution ignores the user's yt-dlp config so a download or playlist setting cannot change daemon behavior. No shell argument string is evaluated.
+`KLD_YTDLP_FORMAT` selects one combined or video-only format. Its default is `best[height<=2160]/bestvideo[height<=2160]`, preferring a combined stream for audio. Separate video/audio URL pairs are rejected. Kaleidux forwards the resolver’s public HTTP headers to FFmpeg, GStreamer and libmpv. `KLD_YTDLP_COOKIES_FROM_BROWSER=firefox` passes browser-cookie selection to yt-dlp. Resolution ignores the user's yt-dlp config so a download or playlist setting cannot change daemon behavior. No shell argument string is evaluated.
 
 Network support is included by default and adds no Rust dependency. To omit it, build with `--no-default-features` and select the desired display and backend features explicitly, for example `--features display-wayland,backend-ffmpeg`. The `full` and `wayland-only` bundles include `network-sources`.
 
@@ -583,7 +583,7 @@ selection. Use `-o all` when choosing the shared wallpaper manually.
 | `long-video-excerpts` | Boolean | `true` | Give long videos multiple bounded slideshow excerpts. Applies only with more than one source. |
 | `margin` | Four nonnegative integers | `[0, 0, 0, 0]` | Physical-pixel insets: top, left, bottom, right. Unused space is black. |
 | `tile` | Boolean | `false` | Repeat images at their prepared pixel size rather than scaling to cover. Videos retain cover placement. |
-| `pause-on-fullscreen` | Boolean | `false` | Pace video with compositor frame callbacks on Wayland. Suspend each covered output on X11 when the focused EWMH window is fullscreen. |
+| `pause-on-fullscreen` | Boolean | `false` | Suspend video on the output containing the active fullscreen window. Wayland uses compositor window state when available and frame callbacks otherwise. X11 uses EWMH. |
 
 ### Output Settings Reference
 
@@ -910,7 +910,7 @@ For FFmpeg, `KLD_NATIVE_HWDECODER=software` or `--video-mode cpu` forces CPU dec
   - `"medium"`: Caps publication at 24 FPS.
   - `"low"`: Caps publication at 12 FPS.
 - `pause-on-fullscreen = false` is the default. Video continues advancing when covered by windows.
-- On Wayland, setting `pause-on-fullscreen = true` paces steady video with compositor frame callbacks. When a compositor stops callbacks on a covered wallpaper, the last frame stays visible.
+- On Wayland, `pause-on-fullscreen = true` suspends wallpaper playback on outputs with an active fullscreen window when the compositor advertises `zwlr_foreign_toplevel_manager_v1` version 2 or newer. Wallpaper playback on other outputs continues. With other compositors, steady video follows frame callbacks and holds the last frame when callbacks stop.
 - On X11, the same setting uses EWMH focus, fullscreen state, and window geometry to suspend covered outputs. Set an output's `pause-on-fullscreen` to override the global setting.
 
 ## History, Sorting, and Content Selection

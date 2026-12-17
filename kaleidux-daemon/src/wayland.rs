@@ -5,6 +5,7 @@ mod love_surface;
 mod morph_keyboard;
 mod morph_surface;
 pub(crate) mod native_dmabuf_surface;
+mod occlusion;
 pub(crate) mod pointer;
 pub(crate) mod presentation;
 pub(crate) mod startup;
@@ -142,6 +143,7 @@ pub struct WaylandBackend {
     // Output membership changes are rare. Keep hotplug cleanup event-driven
     // instead of rebuilding an output-name set on every video/release wake.
     pub outputs_changed: bool,
+    pub(crate) fullscreen: occlusion::Fullscreen,
     pub(crate) closed_outputs: std::collections::HashSet<String>,
     // Vulkan WSI owns a private Wayland queue for DMA-BUF surface feedback.
     // Drain it once more after topology events have reached that queue.
@@ -171,6 +173,7 @@ impl WaylandBackend {
         let drm_syncobj = SimpleGlobal::<WpLinuxDrmSyncobjManagerV1, 1>::bind(globals, qh).ok();
 
         Ok(Self {
+            fullscreen: occlusion::Fullscreen::bind(globals, qh),
             registry_state,
             compositor,
             output_state,

@@ -153,7 +153,7 @@ impl CudaVulkanTimeline {
         .map_err(|error| anyhow::anyhow!("signaling Vulkan release timeline: {error:?}"))
     }
 
-    pub(super) fn wait_vulkan_ready(&self, value: u64) -> anyhow::Result<()> {
+    pub(super) fn wait_cuda_signal(&self, value: u64) -> anyhow::Result<()> {
         use ash::vk;
         let values = [value];
         let semaphores = [self.semaphore];
@@ -163,9 +163,14 @@ impl CudaVulkanTimeline {
             .semaphores(&semaphores)
             .values(&values);
         // SAFETY: the live exported timeline belongs to this retained device.
-        unsafe { self.device.wait_semaphores(&host_wait, 100_000_000) }.map_err(|error| {
-            anyhow::anyhow!("CUDA-ready timeline timed out or failed: {error:?}")
-        })?;
+        unsafe { self.device.wait_semaphores(&host_wait, 100_000_000) }
+            .map_err(|error| anyhow::anyhow!("CUDA-ready timeline timed out or failed: {error:?}"))
+    }
+
+    pub(super) fn acquire_cuda_planes(&self, value: u64) -> anyhow::Result<()> {
+        use ash::vk;
+        let values = [value];
+        let semaphores = [self.semaphore];
         let stages = [vk::PipelineStageFlags::ALL_COMMANDS];
         let mut timeline =
             vk::TimelineSemaphoreSubmitInfo::default().wait_semaphore_values(&values);

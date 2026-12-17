@@ -40,7 +40,8 @@ pub(super) fn emitters(
         .filter(|source| {
             (matches!(source["name"].as_str(), Some("sphererandom" | "boxrandom"))
                 || (source["name"] == "layerimage" && !mask.is_empty()))
-                && number(&source["rate"]).unwrap_or(8.0) > 0.0
+                && (number(&source["rate"]).unwrap_or(8.0) > 0.0
+                    || number(&source["instantaneous"]).unwrap_or(0.0) >= 1.0)
         })
         .take(4)
         .peekable();
@@ -96,7 +97,10 @@ fn emitter(
     [width, height]: [f64; 2],
 ) -> Result<PreparedLayer> {
     let rate = number(&source["rate"]).unwrap_or(8.0).clamp(0.0, 256.0);
-    ensure!(rate > 0.0, "Particle emitter has zero rate");
+    let delay = number(&source["delay"]).unwrap_or(0.0).clamp(0.0, 86400.0);
+    let duration = number(&source["duration"])
+        .unwrap_or(0.0)
+        .clamp(0.0, 86400.0);
     let max_count = number(&preset["maxcount"])
         .unwrap_or(128.0)
         .clamp(0.0, 512.0) as u32;
@@ -106,8 +110,13 @@ fn emitter(
         [1.2, 2.2],
         [0.1, 30.0],
     );
-    let count = ((rate * life1).ceil() as u32).clamp(1, max_count);
-    let cycle = (f64::from(count) / rate).max(life1);
+    let burst = number(&source["instantaneous"])
+        .unwrap_or(0.0)
+        .clamp(0.0, f64::from(max_count)) as u32;
+    let count = (burst + (rate * life1).ceil() as u32).min(max_count);
+    ensure!(count > 0, "Particle emitter cannot spawn particles");
+    let interval = if rate > 0.0 { rate.recip() } else { 0.0 };
+    let cycle = (f64::from(count) * interval).max(life1);
     let [size0, size1] = range(
         entry(preset, "initializer", "sizerandom"),
         [8.0, 22.0],
@@ -120,6 +129,12 @@ fn emitter(
         .unwrap_or(40.0)
         .clamp(radius0, 4096.0);
     let box_emitter = source["name"] == "boxrandom";
+    let [direction_x, direction_y] = vector(&source["directions"])
+        .unwrap_or([1.0; 2])
+        .map(|axis| axis.clamp(0.0, 32.0));
+    let [sign_x, sign_y] = vector(&source["sign"])
+        .unwrap_or([0.0; 2])
+        .map(|axis| axis.clamp(-1.0, 1.0).trunc());
     let [box_x0, box_y0] = vector::<2>(&source["distancemin"])
         .unwrap_or([radius0; 2])
         .map(|value| value.clamp(0.0, 4096.0));
@@ -151,12 +166,18 @@ fn emitter(
     let body = format!(
         "const PARTICLE_CANVAS: vec2<f32> = vec2<f32>({width:.6}, {height:.6});\n\
          const PARTICLE_ORIGIN: vec2<f32> = vec2<f32>({:.6}, {:.6});\n\
-         const PARTICLE_RATE: f32 = {rate:.6};\n\
+         const PARTICLE_COUNT: u32 = {count}u;\n\
+         const PARTICLE_BURST: u32 = {burst}u;\n\
+         const PARTICLE_INTERVAL: f32 = {interval:.8};\n\
+         const PARTICLE_DELAY: f32 = {delay:.6};\n\
+         const PARTICLE_DURATION: f32 = {duration:.6};\n\
          const PARTICLE_CYCLE: f32 = {cycle:.6};\n\
          const PARTICLE_LIFE: vec2<f32> = vec2<f32>({life0:.6}, {life1:.6});\n\
          const PARTICLE_SIZE: vec2<f32> = vec2<f32>({size0:.6}, {size1:.6});\n\
          const PARTICLE_RADIUS: vec2<f32> = vec2<f32>({radius0:.6}, {radius1:.6});\n\
          const PARTICLE_BOX: bool = {box_emitter};\n\
+         const PARTICLE_DIRECTIONS: vec2<f32> = vec2<f32>({direction_x:.6}, {direction_y:.6});\n\
+         const PARTICLE_SIGN: vec2<f32> = vec2<f32>({sign_x:.6}, {:.6});\n\
          const PARTICLE_BOX_MIN: vec2<f32> = vec2<f32>({box_x0:.6}, {box_y0:.6});\n\
          const PARTICLE_BOX_MAX: vec2<f32> = vec2<f32>({box_x1:.6}, {box_y1:.6});\n\
          const PARTICLE_MASK: bool = {has_mask};\n\
@@ -169,6 +190,7 @@ fn emitter(
          const TEXTURED_PARTICLE: bool = {textured};\n{shader}",
         x + ox,
         height - (y + oy),
+        -sign_y,
         -vy0,
         -vy1,
         -gy

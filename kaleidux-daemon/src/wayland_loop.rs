@@ -14,6 +14,39 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 use wayland_client::{Connection, globals::registry_queue_init};
 
+fn sync_output_suspension(
+    ctx: &mut MainLoopContext,
+    backend: &crate::wayland::WaylandBackend,
+    power: &crate::hyprland_power::HyprlandPowerMonitor,
+    suspended_since: &mut HashMap<String, Instant>,
+    now: Instant,
+) {
+    let tracking = backend.fullscreen.available();
+    suspended_since.retain(|name, _| ctx.renderers.contains_key(name));
+    let mut suspend = Vec::new();
+    let mut resume = Vec::new();
+    for (name, renderer) in &mut ctx.renderers {
+        renderer.wayland_fullscreen_tracking = tracking;
+        let covered = renderer.pause_on_fullscreen && backend.fullscreen.covers(backend, name);
+        if covered || !power.is_powered(name) {
+            if !suspended_since.contains_key(name) {
+                suspended_since.insert(name.clone(), now);
+                suspend.push(name.clone());
+            }
+        } else if let Some(since) = suspended_since.remove(name) {
+            resume.push((name.clone(), now.saturating_duration_since(since)));
+        }
+    }
+    if suspend.is_empty() && resume.is_empty() {
+        return;
+    }
+    tracing::debug!("[WAYLAND] Suspended outputs {suspend:?}, resumed outputs {resume:?}");
+    crate::hyprland_power::apply_update(
+        ctx,
+        crate::hyprland_power::PowerUpdate::outputs(suspend, resume),
+    );
+}
+
 pub async fn run(
     config: orchestration::Config,
     log_level: Option<u8>,
@@ -57,6 +90,7 @@ pub async fn run(
     let mut power_monitor =
         crate::hyprland_power::HyprlandPowerMonitor::from_environment(Instant::now());
     let mut power_outputs = Vec::new();
+    let mut suspended_since = HashMap::new();
     let mut deferred_power_resizes: HashMap<String, (u32, u32)> = HashMap::new();
 
     loop {
@@ -83,7 +117,7 @@ pub async fn run(
                 power_outputs.extend(ctx.renderers.keys().cloned());
             }
             if let Some(update) = power_monitor.retain_outputs(&power_outputs, loop_start) {
-                crate::hyprland_power::apply_update(&mut ctx, update);
+                crate::hyprland_power::apply_update(&mut ctx, update.transition_only());
             }
             let has_active_video = !ctx.video_players.is_empty()
                 || ctx.renderers.values().any(|renderer| {
@@ -93,12 +127,19 @@ pub async fn run(
                 .poll_if_due(&power_outputs, has_active_video, loop_start)
                 .await
             {
-                crate::hyprland_power::apply_update(&mut ctx, update);
+                crate::hyprland_power::apply_update(&mut ctx, update.transition_only());
             }
         }
 
+        sync_output_suspension(
+            &mut ctx,
+            &backend,
+            &power_monitor,
+            &mut suspended_since,
+            loop_start,
+        );
         let renderer_activity =
-            ctx.renderer_activity_snapshot_for(|name| power_monitor.is_powered(name));
+            ctx.renderer_activity_snapshot_for(|name| !ctx.powered_off_outputs.contains(name));
         let hot_loop_active = renderer_activity.wayland_hot;
         if crate::observability::trace_all::trace_all_enabled() {
             tracing::trace!(
@@ -191,7 +232,7 @@ pub async fn run(
             });
             active_video.clone().next().is_some()
                 && active_video.all(|(name, renderer)| {
-                    power_monitor.is_powered(name)
+                    !ctx.powered_off_outputs.contains(name)
                         && renderer.can_present_native_wayland_surface()
                         && backend.native_dmabuf_surface_active(name)
                 })
@@ -215,23 +256,34 @@ pub async fn run(
                 }
             }
             if let Some(guard) = conn.prepare_read() {
-                use std::os::unix::io::{AsFd, AsRawFd};
-                let fd = conn.as_fd().as_raw_fd();
-                let mut poll_fd = libc::pollfd {
-                    fd,
-                    events: libc::POLLIN,
-                    revents: 0,
+                use wayland_client::backend::WaylandError;
+
+                let read = || match guard.read() {
+                    Err(WaylandError::Io(error))
+                        if error.kind() == std::io::ErrorKind::WouldBlock =>
+                    {
+                        Err(error)
+                    }
+                    result => Ok(result),
                 };
-                // SAFETY: `poll_fd` points to one initialized `libc::pollfd`, the count is 1,
-                // and the file descriptor is borrowed from a live Wayland connection.
-                let ret = unsafe { libc::poll(&mut poll_fd, 1, 0) };
-                if ret > 0 && (poll_fd.revents & libc::POLLIN != 0) {
-                    if let Err(error) = guard.read() {
+                let result = if wayland_fd_ready {
+                    // idle_wait already received readiness from the reactor.
+                    read()
+                } else {
+                    wayland_fd.try_io(tokio::io::Interest::READABLE, |_| read())
+                };
+                match result {
+                    Ok(Ok(_)) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Ok(Err(error)) => {
                         ctx.shutdown().await;
-                        drop(ctx);
                         return Err(anyhow::anyhow!(
                             "fatal Wayland socket read error (connection cannot be reused): {error}"
                         ));
+                    }
+                    Err(error) => {
+                        ctx.shutdown().await;
+                        return Err(error.into());
                     }
                 }
             }
@@ -275,6 +327,15 @@ pub async fn run(
             loop_start,
         )
         .await;
+        if wayland_fd_ready || topology_changed || pending_outputs != pending_renderer_adds.len() {
+            sync_output_suspension(
+                &mut ctx,
+                &backend,
+                &power_monitor,
+                &mut suspended_since,
+                loop_start,
+            );
+        }
         // A failed first-device attempt may have serialized other connected
         // outputs. Give those outputs one immediate reconciliation pass; the
         // failed output itself remains behind its per-output backoff.
@@ -314,7 +375,7 @@ pub async fn run(
                 latest_resizes.insert(name, (w, h));
             }
             for (name, (w, h)) in latest_resizes {
-                if !power_monitor.is_powered(&name) {
+                if ctx.powered_off_outputs.contains(&name) {
                     deferred_power_resizes.insert(name, (w, h));
                     continue;
                 }
@@ -387,7 +448,7 @@ pub async fn run(
         let (latest_frames, _frames_received, _frames_discarded) =
             ctx.drain_frames(hot_loop_active || frame_ready, !direct_native_video_wake);
         for (source_id, frame) in latest_frames {
-            if !power_monitor.is_powered(source_id.as_ref()) {
+            if ctx.powered_off_outputs.contains(source_id.as_ref()) {
                 drop(frame);
                 continue;
             }
@@ -530,7 +591,7 @@ pub async fn run(
 
         if hot_loop_active || image_buf.is_some() {
             ctx.drain_images(image_buf, loop_start, |r, name, ls| {
-                if !power_monitor.is_powered(name) {
+                if suspended_since.contains_key(name) {
                     return;
                 }
                 backend.set_surface_content_type(name, crate::queue::ContentType::Image);
@@ -551,7 +612,7 @@ pub async fn run(
 
         if hot_loop_active || player_buf.is_some() {
             ctx.drain_players(player_buf, loop_start, |r, name, ls| {
-                if !power_monitor.is_powered(name) {
+                if suspended_since.contains_key(name) {
                     return;
                 }
                 backend.set_surface_content_type(name, r.valid_content_type);
@@ -576,7 +637,7 @@ pub async fn run(
         }
 
         ctx.release_startup_present_barrier(loop_start, |r, name, ls| {
-            if !power_monitor.is_powered(name) || !r.configured {
+            if suspended_since.contains_key(name) || !r.configured {
                 return false;
             }
             let previous_present = r.last_present_time;
@@ -600,7 +661,7 @@ pub async fn run(
             });
             active_video.clone().next().is_some()
                 && active_video.all(|(name, renderer)| {
-                    power_monitor.is_powered(name)
+                    !ctx.powered_off_outputs.contains(name)
                         && renderer.can_present_native_wayland_surface()
                         && backend.native_dmabuf_surface_active(name)
                         && !renderer.transition_active
@@ -613,7 +674,6 @@ pub async fn run(
                 &mut backend,
                 &qh,
                 &conn,
-                &power_monitor,
                 &mut callback_flush_needed,
                 loop_start,
             );

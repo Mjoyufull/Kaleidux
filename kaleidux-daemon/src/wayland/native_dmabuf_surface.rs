@@ -30,7 +30,9 @@ const DRM_FORMAT_NV12: u32 = drm_fourcc(b'N', b'V', b'1', b'2');
 const DRM_FORMAT_MOD_LINEAR: u64 = 0;
 const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 const PENDING_BUFFER_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
-const RETIRED_BUFFER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+// Includes active, pending and retired buffers. A stalled compositor can
+// keep its outstanding frames, while new video uses the composed path.
+const MAX_NATIVE_BUFFERS: usize = 64;
 
 struct BufferSlot {
     buffer: wl_buffer::WlBuffer,
@@ -40,7 +42,6 @@ struct BufferSlot {
     release_fence: Option<OwnedFd>,
     drm_syncobj: Option<WaylandDrmSyncobjSlot>,
     owner: Option<VideoFrameStorage>,
-    retired_at: Option<std::time::Instant>,
 }
 
 struct WaylandDrmSyncobjSlot {
@@ -70,6 +71,8 @@ struct NativeSurface {
     mapped: bool,
     egl_bound: bool,
     last_presentation_feedback_request: Option<std::time::Instant>,
+    commit_sequence: u64,
+    last_committed: u64,
 }
 
 struct PendingBuffer {
@@ -84,6 +87,7 @@ struct PendingBuffer {
     acquire_fence: Option<Arc<OwnedFd>>,
     drm_syncobj: Option<crate::video::DrmSyncobjFrame>,
     created_at: std::time::Instant,
+    sequence: u64,
 }
 
 #[derive(Default)]
@@ -299,6 +303,8 @@ impl WaylandBackend {
                     return false;
                 }
             };
+            surface.commit_sequence += 1;
+            surface.last_committed = surface.commit_sequence;
             let buffer_id = slot.buffer.id();
             surface.buffers.insert(key, slot);
             if let Some(release) = release {
@@ -314,6 +320,10 @@ impl WaylandBackend {
                 && pending.surface_id == descriptor.surface_id
         }) {
             return true;
+        }
+        if !self.reserve_native_buffer() {
+            self.log_present_block(output, "compositor buffer lease limit reached");
+            return false;
         }
         let created = self.create_native_buffer(
             qh,
@@ -355,12 +365,27 @@ impl WaylandBackend {
             .is_none_or(|slot| !slot.busy)
     }
 
+    fn cancel_native_buffer_imports(&mut self, output: &str) -> bool {
+        let mut cancelled = false;
+        self.native_dmabuf.pending.retain(|_, pending| {
+            if pending.output == output {
+                pending.params.destroy();
+                cancelled = true;
+                false
+            } else {
+                true
+            }
+        });
+        cancelled
+    }
+
     pub(crate) fn hide_native_dmabuf(&mut self, output: &str) -> bool {
+        let cancelled = self.cancel_native_buffer_imports(output);
         let Some(surface) = self.native_dmabuf.surfaces.get_mut(output) else {
-            return false;
+            return cancelled;
         };
         if !surface.mapped {
-            return false;
+            return cancelled;
         }
         surface.surface.attach(None, 0, 0);
         surface.surface.commit();
@@ -373,17 +398,7 @@ impl WaylandBackend {
             return false;
         };
         self.retire_color_surface(output);
-        let pending_ids: Vec<_> = self
-            .native_dmabuf
-            .pending
-            .iter()
-            .filter_map(|(id, pending)| (pending.output == output).then_some(id.clone()))
-            .collect();
-        for id in pending_ids {
-            if let Some(pending) = self.native_dmabuf.pending.remove(&id) {
-                pending.params.destroy();
-            }
-        }
+        self.cancel_native_buffer_imports(output);
         self.native_dmabuf.logged_present_block.remove(output);
         if let Some(feedback) = surface.feedback.take() {
             feedback.destroy();
@@ -393,9 +408,8 @@ impl WaylandBackend {
         surface.surface.commit();
         for (_, mut slot) in surface.buffers.drain() {
             if slot.busy {
-                // The compositor may still be reading this DMA-BUF. Keep the
-                // backing frame alive until wl_buffer.release arrives.
-                slot.retired_at = Some(std::time::Instant::now());
+                // Keep the decoder lease until the compositor's release
+                // event or fence makes the storage safe to reuse.
                 self.native_dmabuf
                     .retired_buffers
                     .insert(slot.buffer.id(), slot);
@@ -440,7 +454,6 @@ impl WaylandBackend {
             if slot.busy {
                 // Session replacement does not revoke compositor ownership.
                 // Release the backing storage only from the release callback.
-                slot.retired_at = Some(std::time::Instant::now());
                 self.native_dmabuf
                     .retired_buffers
                     .insert(slot.buffer.id(), slot);
@@ -570,6 +583,8 @@ impl WaylandBackend {
                 mapped: false,
                 egl_bound: false,
                 last_presentation_feedback_request: None,
+                commit_sequence: 0,
+                last_committed: 0,
             },
         );
         true
@@ -618,6 +633,13 @@ impl WaylandBackend {
             warn!("[NATIVE-WAYLAND] frame dimensions exceed protocol i32 range");
             return false;
         };
+        let surface = self
+            .native_dmabuf
+            .surfaces
+            .get_mut(output)
+            .expect("native output was initialized");
+        surface.commit_sequence += 1;
+        let sequence = surface.commit_sequence;
         let params = params.create(
             width,
             height,
@@ -638,6 +660,7 @@ impl WaylandBackend {
                 acquire_fence: descriptor.acquire_fence.clone(),
                 drm_syncobj: descriptor.drm_syncobj.clone(),
                 created_at: std::time::Instant::now(),
+                sequence,
             },
         );
         true
@@ -681,8 +704,13 @@ impl WaylandBackend {
             release_fence: None,
             drm_syncobj: None,
             owner: None,
-            retired_at: None,
         };
+        if pending.sequence <= surface.last_committed {
+            // An asynchronous import can finish after a newer frame was
+            // committed. Cache its wl_buffer without displaying stale pixels.
+            surface.buffers.insert(key, slot);
+            return;
+        }
         let release = match attach(
             qh,
             drm_manager.as_ref(),
@@ -706,6 +734,7 @@ impl WaylandBackend {
                 return;
             }
         };
+        surface.last_committed = pending.sequence;
         let buffer_id = slot.buffer.id();
         surface.buffers.insert(key, slot);
         if let Some(release) = release {
@@ -769,34 +798,42 @@ impl WaylandBackend {
                 finish_released_slot(slot);
             }
         }
-        let now = std::time::Instant::now();
-        let released = self
-            .native_dmabuf
-            .retired_buffers
-            .iter_mut()
-            .filter_map(|(id, slot)| {
-                finish_released_slot(slot);
-                let timed_out = slot.retired_at.is_some_and(|retired_at| {
-                    now.duration_since(retired_at) >= RETIRED_BUFFER_TIMEOUT
-                });
-                (!slot.busy || timed_out).then_some((id.clone(), timed_out && slot.busy))
-            })
-            .collect::<Vec<_>>();
-        for (id, timed_out) in released {
-            if timed_out {
-                warn!(
-                    "[WAYLAND-RESOURCES] forcing release of a retired native DMA-BUF after {}ms without a compositor release event",
-                    RETIRED_BUFFER_TIMEOUT.as_millis()
-                );
-            }
-            if let Some(mut slot) = self.native_dmabuf.retired_buffers.remove(&id) {
-                self.native_dmabuf
-                    .explicit_releases
-                    .retain(|_, buffer_id| *buffer_id != id);
-                slot.owner = None;
+        self.native_dmabuf.retired_buffers.retain(|_, slot| {
+            finish_released_slot(slot);
+            if slot.busy {
+                true
+            } else {
                 slot.buffer.destroy();
+                false
+            }
+        });
+    }
+
+    fn reserve_native_buffer(&mut self) -> bool {
+        let active = self
+            .native_dmabuf
+            .surfaces
+            .values()
+            .map(|s| s.buffers.len())
+            .sum::<usize>();
+        if active + self.native_dmabuf.pending.len() + self.native_dmabuf.retired_buffers.len()
+            < MAX_NATIVE_BUFFERS
+        {
+            return true;
+        }
+        for surface in self.native_dmabuf.surfaces.values_mut() {
+            if let Some(key) = surface
+                .buffers
+                .iter()
+                .find(|(_, slot)| !slot.busy)
+                .map(|(key, _)| *key)
+                && let Some(slot) = surface.buffers.remove(&key)
+            {
+                slot.buffer.destroy();
+                return true;
             }
         }
+        false
     }
 
     fn reap_stale_pending_buffers(&mut self, output: &str) {
@@ -1080,7 +1117,8 @@ fn fence_signaled(fence: &OwnedFd) -> bool {
         revents: 0,
     };
     // SAFETY: poll_fd points to one valid entry and timeout zero never blocks.
-    unsafe { libc::poll(std::ptr::addr_of_mut!(poll_fd), 1, 0) > 0 }
+    let ready = unsafe { libc::poll(std::ptr::addr_of_mut!(poll_fd), 1, 0) };
+    ready > 0 && poll_fd.revents & libc::POLLIN != 0
 }
 
 fn common_modifier(descriptor: &NativeDmaBufNv12) -> Option<u64> {

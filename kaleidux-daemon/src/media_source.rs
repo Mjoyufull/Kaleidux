@@ -13,10 +13,62 @@ pub struct PlaybackWindow {
 #[cfg(feature = "network-sources")]
 pub mod network;
 
+const DEFAULT_USER_AGENT: &str = "Mozilla/5.0";
+
+/// A decoder locator and the public HTTP headers associated with its resolution.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct PlaybackSource {
+    pub(crate) uri: String,
+    pub(crate) headers: Vec<(&'static str, String)>,
+}
+
+impl From<&str> for PlaybackSource {
+    fn from(uri: &str) -> Self {
+        Self {
+            uri: uri.to_owned(),
+            headers: Vec::new(),
+        }
+    }
+}
+
+impl PlaybackSource {
+    pub(crate) fn user_agent(&self) -> &str {
+        self.headers
+            .iter()
+            .find_map(|(name, value)| (*name == "User-Agent").then_some(value.as_str()))
+            .unwrap_or(DEFAULT_USER_AGENT)
+    }
+
+    pub(crate) fn extra_headers(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        self.headers
+            .iter()
+            .filter(|(name, _)| *name != "User-Agent")
+            .map(|(name, value)| (*name, value.as_str()))
+    }
+
+    #[cfg(feature = "backend-ffmpeg")]
+    pub(crate) fn ffmpeg_input_options(&self) -> ffmpeg_next::Dictionary<'static> {
+        let mut options = ffmpeg_next::Dictionary::new();
+        if self.uri.contains("://") {
+            options.set("rw_timeout", "10000000");
+            options.set("user_agent", self.user_agent());
+            let mut headers = String::new();
+            for (name, value) in self.extra_headers() {
+                use std::fmt::Write;
+                let _ = write!(headers, "{name}: {value}\r\n");
+            }
+            if !headers.is_empty() {
+                options.set("headers", &headers);
+            }
+        }
+        options
+    }
+}
+
 pub(crate) fn resolve_for_playback(
     input: &str,
     should_abort: impl Fn() -> bool,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<PlaybackSource> {
     #[cfg(not(feature = "network-sources"))]
     let _ = &should_abort;
     match MediaSource::parse(input)? {
@@ -26,7 +78,7 @@ pub(crate) fn resolve_for_playback(
             #[cfg(not(feature = "network-sources"))]
             anyhow::bail!("Network sources are disabled: {}", uri);
         }
-        MediaSource::File(path) => Ok(path.to_string_lossy().into_owned()),
+        MediaSource::File(path) => Ok(PlaybackSource::from(path.to_string_lossy().as_ref())),
         MediaSource::Colour(_) => anyhow::bail!("A solid colour is not a video source"),
     }
 }

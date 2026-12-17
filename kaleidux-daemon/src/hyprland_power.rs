@@ -126,7 +126,6 @@ pub(crate) struct PowerUpdate {
     powered_on: Vec<(String, Duration)>,
 }
 
-#[cfg(feature = "display-x11")]
 impl PowerUpdate {
     pub(crate) fn transition_only(self) -> Self {
         Self {

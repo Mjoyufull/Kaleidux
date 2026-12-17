@@ -15,9 +15,9 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 use tracing::{debug, info};
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct SharedDecodeKey {
-    uri: String,
+    source: crate::media_source::PlaybackSource,
     group_id: u64,
     max_publish_fps: Option<u32>,
     playback_window: Option<crate::media_source::PlaybackWindow>,
@@ -64,7 +64,7 @@ pub(super) struct SharedDecodeSession {
 }
 
 pub(super) struct AcquireRequest {
-    pub uri: String,
+    pub source: crate::media_source::PlaybackSource,
     pub source_id: Arc<String>,
     pub session_id: u64,
     pub group_id: u64,
@@ -103,7 +103,7 @@ impl SharedDecodeSession {
             creation_start: request.creation_start,
         });
         let key = SharedDecodeKey {
-            uri: request.uri.clone(),
+            source: request.source.clone(),
             group_id: request.group_id,
             max_publish_fps: request.max_publish_fps,
             playback_window: request.playback_window.filter(|window| window.start_ns > 0),
@@ -142,7 +142,7 @@ impl SharedDecodeSession {
             finished: finished.clone(),
         });
         let config = NativeDecodeConfig {
-            uri: request.uri,
+            source: request.source,
             source_id: request.source_id,
             session_id: request.session_id,
             fanout,
@@ -161,7 +161,7 @@ impl SharedDecodeSession {
         registry.insert(key, Arc::downgrade(&session));
         debug!(
             "[NATIVE-SHARED] created decode group {:x} for {}",
-            request.group_id, session.key.uri
+            request.group_id, session.key.source.uri
         );
         Ok((session, first_frame_rx))
     }
@@ -521,7 +521,7 @@ mod tests {
         let fanout = Arc::new(NativeDecodeFanout::new(sub1));
         let session = Arc::new(SharedDecodeSession {
             key: SharedDecodeKey {
-                uri: "test".to_string(),
+                source: "test".into(),
                 group_id: 1,
                 max_publish_fps: None,
                 playback_window: None,
@@ -587,7 +587,7 @@ mod tests {
         let fanout = Arc::new(NativeDecodeFanout::new(sub1));
         let session = Arc::new(SharedDecodeSession {
             key: SharedDecodeKey {
-                uri: "test_err".to_string(),
+                source: "test_err".into(),
                 group_id: 10,
                 max_publish_fps: None,
                 playback_window: None,

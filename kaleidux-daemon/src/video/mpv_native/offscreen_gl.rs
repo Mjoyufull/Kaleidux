@@ -15,6 +15,8 @@ use super::render_wake::{RenderWake, render_update_callback};
 use crate::renderer::{create_exportable_rgba_texture, prime_shared_texture_for_gl};
 use crate::video::{GlExternalFrame, VideoFrame, VideoFrameFormat};
 
+const MAX_SHARED_GL_SLOTS: usize = 3;
+
 const GL_TEXTURE_2D: u32 = 0x0DE1;
 const GL_RGBA8: u32 = 0x8058;
 const GL_FRAMEBUFFER: u32 = 0x8D40;
@@ -140,10 +142,7 @@ impl ComposedGlRenderContext {
         let adapter_vendor = target.wgpu_ctx.adapter.get_info().vendor;
         let drm_render_fd = select_hwdec_display_resource(Some(adapter_vendor));
         let update_wake = RenderWake::new().context("creating composed mpv render wake fd")?;
-        let mut slots = Vec::with_capacity(3);
-        for _ in 0..3 {
-            slots.push(SharedGlSlot::new(&gl, &target.wgpu_ctx, width, height)?);
-        }
+        let first_slot = SharedGlSlot::new(&gl, &target.wgpu_ctx, width, height)?;
         let mpv_context = create_mpv_gl_context(
             mpv,
             target.mpv_native_display_param(),
@@ -171,7 +170,7 @@ impl ComposedGlRenderContext {
             update_wake,
             gl,
             sync_policy: GlSyncPolicy::from_env(),
-            slots,
+            slots: vec![first_slot],
             next_slot: 0,
             width,
             height,
@@ -221,9 +220,20 @@ impl ComposedGlRenderContext {
             self.skip_frame()?;
             return Ok(None);
         }
-        let Some(slot_index) = self.find_available_slot() else {
-            self.skip_frame()?;
-            return Ok(None);
+        let slot_index = match self.find_available_slot() {
+            Some(index) => index,
+            // One slot can remain leased as the current wallpaper. Allocate
+            // further exportable images only when a frame needs them.
+            None if self.slots.len() < MAX_SHARED_GL_SLOTS => {
+                let slot =
+                    SharedGlSlot::new(&self.gl, &self.slots[0].wgpu_ctx, self.width, self.height)?;
+                self.slots.push(slot);
+                self.slots.len() - 1
+            }
+            None => {
+                self.skip_frame()?;
+                return Ok(None);
+            }
         };
         let slot = &self.slots[slot_index];
         slot.acquire_for_gl(&self.gl);

@@ -336,6 +336,7 @@ pub struct Renderer {
     pub frame_callback_pending: bool, // Track if we've requested a frame callback
     pub last_frame_request: Option<std::time::Instant>, // Failsafe for lost callbacks
     pub(crate) pause_on_fullscreen: bool,
+    pub(crate) wayland_fullscreen_tracking: bool,
 
     // Shared Resources
     uniform_buffer: wgpu::Buffer,
@@ -541,6 +542,7 @@ impl Renderer {
             frame_callback_pending: false,
             last_frame_request: None,
             pause_on_fullscreen: false,
+            wayland_fullscreen_tracking: false,
 
             uniform_buffer: ctx.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Transition Uniform Buffer"),

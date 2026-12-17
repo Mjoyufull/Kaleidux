@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
 pub struct NativeDecodeConfig {
-    pub uri: String,
+    pub source: crate::media_source::PlaybackSource,
     pub source_id: Arc<String>,
     pub session_id: u64,
     pub fanout: Arc<super::shared_decode::NativeDecodeFanout>,
@@ -53,7 +53,7 @@ pub fn run(config: NativeDecodeConfig) {
     } else {
         ffmpeg::util::log::Level::Quiet
     });
-    let _audio = super::audio::AudioWorker::spawn(&config.uri, config.control.clone());
+    let _audio = super::audio::AudioWorker::spawn(&config.source, config.control.clone());
 
     let mut rejected = Vec::new();
     loop {
@@ -88,15 +88,10 @@ fn run_session(
     attempted: &mut Option<NativeDecoderApi>,
 ) -> anyhow::Result<()> {
     let stop_control = config.control.clone();
-    let mut options = ffmpeg::Dictionary::new();
-    if config.uri.contains("://") {
-        options.set("rw_timeout", "10000000");
-        options.set("user_agent", "Mozilla/5.0");
-    }
     let mut input = ffmpeg::format::input_with_interrupt_and_dictionary(
-        &config.uri,
+        &config.source.uri,
         move || stop_control.is_stopped(),
-        options,
+        config.source.ffmpeg_input_options(),
     )?;
     let (stream_index, stream_time_base, average_rate, parameters, codec_id) = {
         let stream = input

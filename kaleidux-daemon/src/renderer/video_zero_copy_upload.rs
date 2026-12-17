@@ -223,9 +223,9 @@ impl super::Renderer {
             let used_timeline = if let Some(timeline) = cache.timeline.as_mut() {
                 let (release, ready) = timeline.next_frame_values();
                 let handshake_start = Instant::now();
-                let result = self.ctx.with_raw_queue_lock(|| -> Result<(), String> {
-                    timeline
-                        .signal_vulkan_release(release)
+                let result = (|| -> Result<(), String> {
+                    self.ctx
+                        .with_raw_queue_lock(|| timeline.signal_vulkan_release(release))
                         .map_err(|error| error.to_string())?;
                     ci.wait_timeline_async(timeline.cuda(), release)?;
                     let copy_start = Instant::now();
@@ -247,10 +247,15 @@ impl super::Renderer {
                     )?;
                     cuda_copy_duration = copy_start.elapsed();
                     ci.signal_timeline_async(timeline.cuda(), ready)?;
+                    // Only the release and acquire submissions need the queue lock.
+                    // The host wait can outlast a display interval on a busy GPU.
                     timeline
-                        .wait_vulkan_ready(ready)
+                        .wait_cuda_signal(ready)
+                        .map_err(|error| error.to_string())?;
+                    self.ctx
+                        .with_raw_queue_lock(|| timeline.acquire_cuda_planes(ready))
                         .map_err(|error| error.to_string())
-                });
+                })();
                 if let Err(error) = result {
                     error!(
                         "[VIDEO] {}: CUDA/Vulkan timeline handoff failed: {error}",

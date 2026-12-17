@@ -23,7 +23,7 @@ fn native_async_open_failure_is_reported_during_prebuffer() {
     ));
     let (event_tx, _event_rx) = tokio::sync::mpsc::channel(32);
     let mut player = super::native_backend::NativePlayer::new(
-        path.to_str().unwrap(),
+        &path.to_str().unwrap().into(),
         source,
         u64::MAX,
         0.0,

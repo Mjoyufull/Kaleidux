@@ -1,4 +1,5 @@
 use super::control::NativePlaybackControl;
+use crate::media_source::PlaybackSource;
 use ffmpeg_next as ffmpeg;
 use ffmpeg_next::packet::Mut as _;
 use std::sync::Arc;
@@ -17,11 +18,11 @@ pub(super) struct AudioWorker {
 }
 
 impl AudioWorker {
-    pub(super) fn spawn(uri: &str, control: Arc<NativePlaybackControl>) -> Self {
+    pub(super) fn spawn(source: &PlaybackSource, control: Arc<NativePlaybackControl>) -> Self {
         let stopped = Arc::new(AtomicBool::new(false));
         let worker_stop = stopped.clone();
         let worker_control = control.clone();
-        let source = uri.to_owned();
+        let source = source.clone();
         let worker = std::thread::Builder::new()
             .name("kld-native-audio".into())
             .spawn(move || {
@@ -31,7 +32,8 @@ impl AudioWorker {
                     && !worker_stop.load(Ordering::Acquire)
                 {
                     warn!(
-                        "[NATIVE-AUDIO] {source}: audio unavailable ({error:#}); video continues"
+                        "[NATIVE-AUDIO] {}: audio unavailable ({error:#}); video continues",
+                        source.uri
                     );
                 }
             })
@@ -74,22 +76,17 @@ struct AudioSession {
 }
 
 fn run(
-    uri: &str,
+    source: &PlaybackSource,
     control: &Arc<NativePlaybackControl>,
     stopped: &Arc<AtomicBool>,
 ) -> anyhow::Result<()> {
     let interrupt_control = control.clone();
     let interrupt_stop = stopped.clone();
-    let mut options = ffmpeg::Dictionary::new();
-    let network = uri.contains("://");
-    if network {
-        options.set("rw_timeout", "10000000");
-        options.set("user_agent", "Mozilla/5.0");
-    }
+    let network = source.uri.contains("://");
     let mut input = ffmpeg::format::input_with_interrupt_and_dictionary(
-        uri,
+        &source.uri,
         move || interrupt_control.is_stopped() || interrupt_stop.load(Ordering::Acquire),
-        options,
+        source.ffmpeg_input_options(),
     )?;
     let Some(stream) = input.streams().best(ffmpeg::media::Type::Audio) else {
         return Ok(());
@@ -118,7 +115,8 @@ fn run(
         eof: false,
     };
     info!(
-        "[NATIVE-AUDIO] {uri}: FFmpeg PCM decode; bounded 100ms audio output, one stream per group"
+        "[NATIVE-AUDIO] {}: FFmpeg PCM decode; bounded 100ms audio output, one stream per group",
+        source.uri
     );
     let mut packet = ffmpeg::Packet::empty();
     loop {
