@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wallpaper clock</title>
+<style>
+    :root { --accent: #5872b5; }
+    body {
+        margin: 0;
+        display: grid;
+        min-height: 100vh;
+        place-content: center;
+        background: radial-gradient(ellipse at 40% 30%, var(--accent), #10172d 73%);
+        color: #f5f8ff;
+        font: 500 clamp(3rem, 10vw, 9rem) system-ui, sans-serif;
+    }
+    time { font-variant-numeric: tabular-nums; }
+</style>
+<time aria-label="Local time"></time>
+<script>
+    let seconds = false;
+    let timer;
+    const clock = document.querySelector("time");
+    function tick() {
+        clock.textContent = new Intl.DateTimeFormat(undefined, {
+            hour: "2-digit", minute: "2-digit", ...(seconds ? {second: "2-digit"} : {})
+        }).format(new Date());
+    }
+    window.wallpaperPropertyListener = {
+        applyUserProperties(properties) {
+            if (CSS.supports("color", properties.accent?.value)) {
+                document.documentElement.style.setProperty("--accent", properties.accent.value);
+            }
+            if (typeof properties.seconds?.value === "boolean") seconds = properties.seconds.value;
+            tick();
+        },
+        setPaused(paused) {
+            clearInterval(timer);
+            if (!paused) {
+                tick();
+                timer = setInterval(tick, 1000);
+            }
+        }
+    };
+    tick();
+</script>
+</html>

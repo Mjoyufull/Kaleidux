@@ -1,0 +1,10 @@
+{
+  "title": "Kaleidux · Folded light",
+  "type": "scene",
+  "file": "scene.json",
+  "general": {
+    "properties": {
+      "spin": { "type": "slider", "text": "Rotation", "min": 0, "max": 3, "value": 1 }
+    }
+  }
+}

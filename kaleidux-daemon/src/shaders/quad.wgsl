@@ -31,6 +31,9 @@ struct TransitionUniforms {
     // params is array<vec4<f32>, 7>.
     // But WGSL array stride rules apply (16 bytes). vec4 is 16 bytes.
     params: array<vec4<f32>, 7>,
+    placement: vec4<f32>,
+    prev_crop: vec4<f32>,
+    next_crop: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> uniforms: TransitionUniforms;
@@ -43,7 +46,7 @@ fn cover(uv: vec2<f32>, screen_ratio: f32, content_ratio: f32) -> vec2<f32> {
         // Content is "taller" relative to screen (or screen is wider).
         // We match Width. We crop Height (Top/Bottom).
         // scale > 1, so dividing by scale (< 1) shrinks range (zooms in).
-        return vec2<f32>(uv.x, (uv.y - 0.5) / scale + 0.5);
+        return vec2<f32>(uv.x, uv.y / scale + (1.0 - 1.0 / scale) * (0.5 - 0.1 * smoothstep(2.0, 2.5, screen_ratio)));
     } else {
         // Content is "wider" relative to screen.
         // We match Height. We crop Width (Sides).
@@ -76,7 +79,13 @@ fn fs_blit(in: VertexOutput) -> @location(0) vec4<f32> {
     var uv = in.uv;
     if (uniforms.progress >= 1.0) {
         // Blitting raw content (image/video), apply cover
-        uv = cover(uv, uniforms.screen_aspect, uniforms.next_aspect);
+        if (uniforms.next_crop.z > 0.0) {
+            uv = uniforms.next_crop.xy + uv * uniforms.next_crop.zw;
+        } else if (uniforms.placement.w > 0.5) {
+            uv = fract(uv * uniforms.placement.xy / vec2<f32>(textureDimensions(t_diffuse)));
+        } else {
+            uv = cover(uv, uniforms.screen_aspect, uniforms.next_aspect);
+        }
     } 
     // Else: Blitting composition texture. UV 0..1 maps 1:1. No cover needed.
     // Note: Transition pass handles cover logic internally via glsl prelude.

@@ -1,0 +1,21 @@
+{
+  "general": { "orthogonalprojection": { "width": 1280, "height": 720 } },
+  "objects": [
+    {
+      "id": 1, "visible": false, "origin": "640 420 0",
+      "path": { "closed": false, "points": [
+        { "position": "-450 0 0", "outgoing": "200 180 0" },
+        { "position": "0 0 0", "incoming": "-160 0 0", "outgoing": "160 0 0" },
+        { "position": "450 0 0", "incoming": "-200 -180 0" }
+      ] }
+    },
+    {
+      "id": 2, "particle": "flow.json", "color": "0.28 0.81 1",
+      "dependencies": [{ "id": 1, "type": "path" }]
+    },
+    {
+      "id": 3, "particle": "current.json", "origin": "190 230 0", "color": "1 0.61 0.29",
+      "dependencies": [{ "id": 1, "type": "path" }]
+    }
+  ]
+}

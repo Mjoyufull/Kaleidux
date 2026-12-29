@@ -1,0 +1,13 @@
+group = "status"
+anchor = "top-right"
+size = [0.19, 0.045]
+margin = [0.026, 0.034]
+layout = "row"
+gap = 0.008
+order = 30
+enter-ms = 220
+layers = ["text=${title}|font=${font}|align=left", "battery"]
+
+[variables]
+title = "Battery"
+font = "Sans Medium 18"

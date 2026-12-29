@@ -1,0 +1,9 @@
+{
+  "fbos": [{ "name": "reduced" }, { "name": "final" }],
+  "passes": [
+    { "material": "materials/multi.json", "target": "reduced", "conditions": [{ "REDUCE": 1 }] },
+    { "material": "materials/base.json", "target": "reduced", "conditions": [{ "REDUCE": 0 }] },
+    { "command": "swap", "source": "reduced", "target": "final" },
+    { "command": "copy", "source": "final" }
+  ]
+}

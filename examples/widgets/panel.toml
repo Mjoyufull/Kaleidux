@@ -1,0 +1,14 @@
+group = "desktop-panel"
+surface = "top"
+panel = "top"
+keyboard = true
+enter-ms = 220
+layers = [
+    "panel.wgsl|rect=0,0,1,0.055",
+    "text=${title}|font=${font}|align=left|rect=0.018,0,0.24,0.055",
+    "battery|rect=0.89,0.007,0.092,0.041",
+]
+
+[variables]
+title = "Kaleidux"
+font = "Sans Medium 18"

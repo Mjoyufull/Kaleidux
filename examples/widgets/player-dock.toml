@@ -1,0 +1,21 @@
+bounds = [0.32, 0.74, 0.36, 0.23]
+card-style = "glass"
+
+[rectangles]
+card = [0, 0.45, 1, 0.55]
+artwork = [0.025, 0.50, 0.13, 0.42]
+title = [0.17, 0.53, 0.43, 0.16]
+artist = [0.17, 0.71, 0.43, 0.12]
+progress = [0.17, 0.86, 0.79, 0.07]
+controls = [0.61, 0.51, 0.36, 0.32]
+lyrics = [0, 0, 1, 0.46]
+
+[without-artwork]
+title = [0.055, 0.53, 0.53, 0.16]
+artist = [0.055, 0.71, 0.53, 0.12]
+progress = [0.055, 0.86, 0.905, 0.07]
+
+[transport]
+order = ["previous", "toggle", "next"]
+align = "center"
+max-pitch = 0.12
