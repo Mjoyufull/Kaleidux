@@ -6,7 +6,19 @@ use std::{collections::HashMap, path::Path, time::Instant};
 impl MainLoopContext {
     pub(crate) fn sync_love_buttons(&mut self, composed: bool, now: Instant) {
         let position = self.monitor_manager.love_heart_position();
+        let revision = self.monitor_manager.rating_revision();
+        let refresh = self.love_revision != revision;
+        self.love_revision = revision;
         for (name, renderer) in &mut self.renderers {
+            if !self.monitor_manager.has_display_profile(name) {
+                self.monitor_manager
+                    .register_display(crate::cache::taste::DisplayProfile {
+                        name: name.clone(),
+                        width: renderer.config.width,
+                        height: renderer.config.height,
+                        ppi: None,
+                    });
+            }
             let source = self
                 .monitor_manager
                 .outputs
@@ -27,31 +39,68 @@ impl MainLoopContext {
                 .is_some_and(|mark| mark.source == source)
             {
                 renderer.set_love_mark_position(position);
+                if refresh {
+                    renderer.set_rating(
+                        source,
+                        self.monitor_manager.wallpaper_rating(source, name),
+                        now,
+                    );
+                }
             } else {
-                let loved = self.monitor_manager.is_loved(source);
-                let animation =
-                    (loved && self.monitor_manager.animate_loved_wallpapers()).then_some(now);
-                renderer.set_love_mark(source, position, loved, animation, composed);
+                let rating = self.monitor_manager.wallpaper_rating(source, name);
+                let animation = (rating > 1.0 && self.monitor_manager.animate_loved_wallpapers())
+                    .then_some(now);
+                renderer.set_love_mark(source, position, rating, animation, composed);
             }
         }
+        super::love_menu::sync(self);
     }
 }
 
-pub(crate) fn toggle(ctx: &mut MainLoopContext, output: &str) -> anyhow::Result<()> {
+pub(crate) fn toggle(
+    ctx: &mut MainLoopContext,
+    output: &str,
+    secondary: bool,
+    held: bool,
+) -> anyhow::Result<()> {
     if ctx.preview.is_some() || ctx.powered_off_outputs.contains(output) {
+        return Ok(());
+    }
+    if secondary && held {
+        super::love_menu::open(ctx, output);
         return Ok(());
     }
     let Some(mark) = ctx.renderers.get(output).and_then(Renderer::love_mark) else {
         return Ok(());
     };
-    let source = mark.source.to_string_lossy().into_owned();
-    let multiplier = if mark.loved { 1.0 } else { 2.0 };
-    set(
-        &mut ctx.monitor_manager,
-        &mut ctx.renderers,
-        source,
-        multiplier,
-    )
+    let source = mark.source.clone();
+    let multiplier = if secondary {
+        if mark.rating == 0.0 {
+            1.0
+        } else if mark.rating < 1.0 {
+            0.0
+        } else {
+            0.25
+        }
+    } else if mark.rating > 1.0 {
+        1.0
+    } else {
+        2.0
+    };
+    ctx.monitor_manager
+        .rate_wallpaper(&source, output, multiplier)?;
+    if let Some(renderer) = ctx.renderers.get_mut(output) {
+        renderer.set_rating(&source, multiplier, Instant::now());
+    }
+    if multiplier == 0.0 {
+        let changes = ctx.monitor_manager.handle_next(Some(output.to_owned()));
+        ctx.load_content_changes(
+            changes,
+            "DISLIKE",
+            crate::content::switch::ContentLoadMode::Normal,
+        );
+    }
+    Ok(())
 }
 
 pub(super) fn set(
@@ -62,8 +111,9 @@ pub(super) fn set(
 ) -> anyhow::Result<()> {
     manager.love_file(source.clone(), multiplier)?;
     let now = Instant::now();
-    for renderer in renderers.values_mut() {
-        renderer.set_loved(Path::new(&source), multiplier > 1.0, now);
+    for (name, renderer) in renderers {
+        let rating = manager.wallpaper_rating(Path::new(&source), name);
+        renderer.set_rating(Path::new(&source), rating, now);
     }
     Ok(())
 }

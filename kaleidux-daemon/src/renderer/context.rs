@@ -67,6 +67,8 @@ pub struct WgpuContext {
     pub(super) pipeline_cache_path: Option<PathBuf>,
     // Texture pool: (width, height, mip_level_count) -> Vec of available textures
     pub texture_pool: parking_lot::Mutex<HashMap<(u32, u32, u32), Vec<TexturePoolEntry>>>,
+    pub(super) shared_images:
+        parking_lot::Mutex<HashMap<([u8; 32], u32, u32), std::sync::Weak<wgpu::Texture>>>,
     // Shared CUDA interop context (one per GPU, shared across all renderers)
     pub(super) cuda_interop: parking_lot::Mutex<Option<Arc<crate::cuda_interop::CudaInterop>>>,
     pub(super) cuda_interop_failed: std::sync::atomic::AtomicBool,
@@ -429,6 +431,7 @@ impl WgpuContext {
                 pipeline_cache,
                 pipeline_cache_path,
                 texture_pool: parking_lot::Mutex::new(HashMap::new()),
+                shared_images: parking_lot::Mutex::new(HashMap::new()),
                 cuda_interop: parking_lot::Mutex::new(None),
                 cuda_interop_failed: std::sync::atomic::AtomicBool::new(false),
                 device_poll_requested: std::sync::atomic::AtomicBool::new(false),

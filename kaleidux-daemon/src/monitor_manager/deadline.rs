@@ -97,6 +97,10 @@ impl MonitorManager {
         }
     }
 
+    pub(crate) fn gaming_mode(&self) -> bool {
+        self.pause_reasons.contains("gaming")
+    }
+
     pub fn inhibitors(&self) -> Vec<String> {
         self.pause_reasons
             .iter()
@@ -158,11 +162,12 @@ impl MonitorManager {
             MonitorBehavior::Synchronized => {
                 if let Some(shared_start) = self.shared_display_start_time {
                     if let Some(first_orch) = self.outputs.values().next() {
-                        next_deadline = Some(shared_start + first_orch.config.duration);
+                        next_deadline =
+                            Some(shared_start + self.shared_cycle_duration(&first_orch._name));
                     }
                 } else if let Some(first_orch) = self.outputs.values().next() {
                     next_deadline = if let Some(display_start) = first_orch.display_start_time {
-                        Some(display_start + first_orch.config.duration)
+                        Some(display_start + self.shared_cycle_duration(&first_orch._name))
                     } else {
                         first_orch.next_change
                     };
@@ -180,14 +185,14 @@ impl MonitorManager {
                             if let Some(orch) = self.outputs.get(first_name) {
                                 Self::earlier_deadline(
                                     &mut next_deadline,
-                                    Some(*group_start + orch.config.duration),
+                                    Some(*group_start + self.shared_cycle_duration(&orch._name)),
                                 );
                             }
                         }
                     } else if let Some(first_name) = output_names.first() {
                         if let Some(orch) = self.outputs.get(first_name) {
                             let candidate = if let Some(display_start) = orch.display_start_time {
-                                Some(display_start + orch.config.duration)
+                                Some(display_start + self.shared_cycle_duration(&orch._name))
                             } else {
                                 orch.next_change
                             };

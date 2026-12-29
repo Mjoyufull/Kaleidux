@@ -1,27 +1,11 @@
 //! Resolves hosted video URLs through an installed yt-dlp process off the display loop.
 //! Output, runtime and retries are bounded; no media download or site API is implemented here.
 
-use std::io::Read;
-use std::os::fd::AsRawFd;
-use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 use super::PlaybackSource;
 use serde::Deserialize;
-
-struct ResolverProcess(std::process::Child);
-
-impl Drop for ResolverProcess {
-    fn drop(&mut self) {
-        // SAFETY: process_group(0) created a group owned by this child. Killing
-        // that group also closes pipes inherited by yt-dlp helper processes.
-        unsafe {
-            libc::kill(-(self.0.id() as i32), libc::SIGKILL);
-        }
-        let _ = self.0.wait();
-    }
-}
 
 pub(crate) fn resolve(
     uri: &str,
@@ -59,44 +43,12 @@ pub(crate) fn resolve(
     if let Ok(browser) = std::env::var("KLD_YTDLP_COOKIES_FROM_BROWSER") {
         command.args(["--cookies-from-browser", &browser]);
     }
-    let mut child = ResolverProcess(
-        command
-            .arg("--")
-            .arg(uri)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .process_group(0)
-            .spawn()
-            .map_err(|_| anyhow::anyhow!("YouTube playback requires yt-dlp on PATH"))?,
-    );
-    let mut stdout = child.0.stdout.take().expect("piped resolver stdout");
-    // SAFETY: stdout owns this live pipe descriptor; nonblocking reads allow
-    // cancellation even when a resolver helper keeps the write end open.
-    unsafe {
-        let flags = libc::fcntl(stdout.as_raw_fd(), libc::F_GETFL);
-        anyhow::ensure!(
-            flags >= 0
-                && libc::fcntl(stdout.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) >= 0,
-            "Could not configure stream resolver pipe"
-        );
-    }
-    let mut bytes = Vec::new();
-    let started = Instant::now();
-    let status = loop {
-        if should_abort() || started.elapsed() >= Duration::from_secs(30) {
-            anyhow::bail!("Stream resolution cancelled or timed out");
-        }
-        read_available(&mut stdout, &mut bytes)?;
-        if let Some(status) = child.0.try_wait()? {
-            read_available(&mut stdout, &mut bytes)?;
-            break status;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    anyhow::ensure!(
-        status.success() && bytes.len() <= 64 * 1024,
-        "yt-dlp could not resolve this stream; check format, authentication or yt-dlp version"
-    );
+    let bytes = crate::bounded_process::capture(
+        command.arg("--").arg(uri),
+        should_abort,
+        Duration::from_secs(30),
+    )
+    .map_err(|error| anyhow::anyhow!("yt-dlp could not resolve this stream: {error:#}"))?;
     parse_resolution(&bytes)
 }
 
@@ -227,24 +179,4 @@ mod tests {
             assert!(!super::is_youtube(uri), "{uri}");
         }
     }
-}
-
-fn read_available(stdout: &mut impl Read, bytes: &mut Vec<u8>) -> anyhow::Result<()> {
-    let mut chunk = [0; 4096];
-    loop {
-        match stdout.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(count) => {
-                bytes.extend_from_slice(&chunk[..count]);
-                anyhow::ensure!(
-                    bytes.len() <= 64 * 1024,
-                    "Stream resolver output exceeded its limit"
-                );
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Ok(())
 }

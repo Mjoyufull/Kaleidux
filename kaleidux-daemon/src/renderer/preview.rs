@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 pub(crate) struct FrozenWallpaper {
-    texture: Option<wgpu::Texture>,
+    texture: Option<Arc<wgpu::Texture>>,
     external_view: Option<Arc<wgpu::TextureView>>,
     external_frame: Option<crate::video::GlExternalFrame>,
     aspect: f32,
@@ -152,7 +152,7 @@ impl super::Renderer {
         self.current_external_view = None;
         let frame = self.current_external_frame.take();
         self.drop_external_frame(frame);
-        self.current_texture = Some(texture);
+        self.current_texture = Some(Arc::new(texture));
         self.current_aspect = width as f32 / height as f32;
         self.current_span_source = false;
         self.tiled_image = false;

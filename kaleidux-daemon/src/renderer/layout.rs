@@ -27,6 +27,11 @@ impl Default for LayerPlacement {
     }
 }
 
+pub(crate) fn vertical_cover_anchor(aspect: f32) -> f32 {
+    let t = ((aspect - 2.0) / 0.5).clamp(0.0, 1.0);
+    0.5 - 0.1 * t * t * (3.0 - 2.0 * t)
+}
+
 fn cover_scales(width: u32, height: u32, source_aspect: f32) -> [f32; 4] {
     let ratio = (width as f32 / height as f32) / source_aspect;
     [ratio.min(1.0), (1.0 / ratio).min(1.0), 0.0, 0.0]
@@ -69,7 +74,9 @@ impl super::Renderer {
                 0.0,
             ]
         } else {
-            cover_scales(width, height, aspect)
+            let mut scales = cover_scales(width, height, aspect);
+            scales[3] = vertical_cover_anchor(width as f32 / height as f32);
+            scales
         };
         LayerPlacement { progress, rect, uv }
     }
@@ -228,7 +235,7 @@ impl super::Renderer {
         let [sx, sy, _, _] = cover_scales(view.canvas.0, view.canvas.1, aspect.max(f32::EPSILON));
         [
             (x - 0.5) * sx + 0.5,
-            (y - 0.5) * sy + 0.5,
+            y * sy + (1.0 - sy) * vertical_cover_anchor(view.aspect()),
             width * sx,
             height * sy,
         ]

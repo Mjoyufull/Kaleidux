@@ -1,7 +1,5 @@
 use super::{ContentType, SmartQueue};
-use chrono::{DateTime, Utc};
 use rand::Rng;
-use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::LazyLock;
@@ -15,6 +13,7 @@ impl SmartQueue {
         if super::BlacklistIdentity::new(&self.stats.blacklist).contains(&path) {
             return;
         }
+        self.explicit_selection = Some(path.clone());
         self.selected_images.retain(|selected| selected != &path);
         self.selected_images.push_back(path.clone());
         while self.selected_images.len() > 50 {
@@ -38,6 +37,15 @@ impl SmartQueue {
 
     pub fn pick_next_excluding(&mut self, excluded: &HashSet<PathBuf>) -> Option<PathBuf> {
         self.sync_root_index_if_needed();
+        let hard_dislikes = self.hard_exclusions();
+        self.explicit_selection = None;
+        let combined;
+        let excluded = if hard_dislikes.is_empty() {
+            excluded
+        } else {
+            combined = excluded.union(&hard_dislikes).cloned().collect();
+            &combined
+        };
         if self.pool.is_empty() {
             return None;
         }
@@ -99,12 +107,26 @@ impl SmartQueue {
         picked
     }
 
+    fn hard_exclusions(&self) -> HashSet<PathBuf> {
+        let taste = self.cache.taste.read();
+        taste
+            .hard_dislikes
+            .iter()
+            .filter(|path| {
+                self.explicit_selection.as_ref() != Some(*path)
+                    && taste.group_rating(path, &self.preference_outputs) == Some(0.0)
+            })
+            .cloned()
+            .collect()
+    }
+
     /// Get the next content path without consuming it (for pre-buffering)
     pub fn peek_next(&self) -> Option<(PathBuf, ContentType)> {
+        let excluded = self.hard_exclusions();
         if let Some(path) = self
             .forward_history
             .iter()
-            .find(|entry| self.pool.contains(&entry.path))
+            .find(|entry| self.pool.contains(&entry.path) && !excluded.contains(&entry.path))
         {
             return self
                 .cached_content_type(&path.path)
@@ -125,11 +147,13 @@ impl SmartQueue {
                         .and_then(|path| self.cached_content_type(path))
                 });
                 if let Some(content_type) = planned_type {
-                    if let Some(path) = self.peek_sequential_for_type(descending, content_type) {
+                    if let Some(path) =
+                        self.peek_sequential_for_type(descending, content_type, &excluded)
+                    {
                         return Some((path, content_type));
                     }
                     if let Some(path) =
-                        self.peek_sequential_for_type(descending, content_type.other())
+                        self.peek_sequential_for_type(descending, content_type.other(), &excluded)
                     {
                         return Some((path, content_type.other()));
                     }
@@ -153,11 +177,13 @@ impl SmartQueue {
             return Vec::new();
         }
 
+        let excluded = self.hard_exclusions();
         let mut forward: Vec<_> = self
             .forward_history
             .iter()
             .filter(|path| {
                 self.pool.contains(&path.path)
+                    && !excluded.contains(&path.path)
                     && self.cached_content_type(&path.path) == Some(ContentType::Image)
             })
             .take(limit)
@@ -179,7 +205,8 @@ impl SmartQueue {
                     if matches!(
                         self.cached_content_type(candidate),
                         Some(ContentType::Image)
-                    ) && seen.insert(candidate.clone())
+                    ) && !excluded.contains(candidate)
+                        && seen.insert(candidate.clone())
                     {
                         upcoming.push(candidate.clone());
                         if upcoming.len() >= limit {
@@ -336,14 +363,6 @@ impl SmartQueue {
         picked
     }
 
-    fn pick_loveit_excluding(&mut self, excluded: &HashSet<PathBuf>) -> Option<PathBuf> {
-        let mut rng = rand::thread_rng();
-        let now = Utc::now();
-        let requested_type = self.choose_cycle_content_type(&mut rng);
-        self.reservoir_weighted_path(excluded, Some(requested_type), now, &mut rng)
-            .or_else(|| self.reservoir_weighted_path(excluded, None, now, &mut rng))
-    }
-
     fn reservoir_random_path<R: Rng + ?Sized>(
         &self,
         excluded: &HashSet<PathBuf>,
@@ -367,76 +386,7 @@ impl SmartQueue {
         selected
     }
 
-    fn reservoir_weighted_path<R: Rng + ?Sized>(
-        &self,
-        excluded: &HashSet<PathBuf>,
-        requested_type: Option<ContentType>,
-        now: DateTime<Utc>,
-        rng: &mut R,
-    ) -> Option<PathBuf> {
-        let mut selected = None;
-        let mut total_weight = 0.0_f64;
-        for path in &self.pool {
-            if excluded.contains(path.as_path())
-                || requested_type.is_some_and(|kind| self.cached_content_type(path) != Some(kind))
-            {
-                continue;
-            }
-            let weight = (f64::from(self.loveit_weight_for_path(path, now))
-                * self.excerpt_weight(path))
-            .max(f64::EPSILON);
-            total_weight += weight;
-            if rng.gen_range(0.0..total_weight) < weight {
-                selected = Some(path.clone());
-            }
-        }
-        selected
-    }
-
-    fn loveit_weight_for_path(&self, path: &PathBuf, now: DateTime<Utc>) -> f32 {
-        let stat = self.stats.files.peek(path).cloned().unwrap_or_default();
-
-        let count_score = 100.0 / (stat.count as f32 + 1.0);
-        let recency_factor = if let Some(last) = stat.last_seen {
-            let hours_since = now.signed_duration_since(last).num_hours() as f32;
-            (hours_since / 24.0).clamp(1.0, 10.0)
-        } else {
-            10.0
-        };
-        let love_weight = if stat.love_multiplier > 0.0 {
-            stat.love_multiplier
-        } else {
-            1.0
-        };
-
-        count_score * recency_factor * love_weight
-    }
-
-    fn peek_loveit_images(&self, limit: usize) -> Vec<PathBuf> {
-        let now = Utc::now();
-        let mut weighted_images: Vec<(PathBuf, f32)> = Vec::with_capacity(limit);
-        for path in &self.pool {
-            if self.cached_content_type(path) != Some(ContentType::Image) {
-                continue;
-            }
-            let candidate = (path.clone(), self.loveit_weight_for_path(path, now));
-            let position = weighted_images
-                .binary_search_by(|existing| compare_weighted_paths(existing, &candidate))
-                .unwrap_or_else(|position| position);
-            if position < limit {
-                weighted_images.insert(position, candidate);
-                if weighted_images.len() > limit {
-                    weighted_images.pop();
-                }
-            }
-        }
-        weighted_images
-            .into_iter()
-            .map(|(path, _weight)| path)
-            .collect()
-    }
-
-    fn choose_cycle_content_type<R: Rng + ?Sized>(&self, rng: &mut R) -> ContentType {
+    pub(super) fn choose_cycle_content_type<R: Rng + ?Sized>(&self, rng: &mut R) -> ContentType {
         if rng.gen_range(0..100) < self.video_ratio {
             ContentType::Video
         } else {
@@ -448,8 +398,14 @@ impl SmartQueue {
         &self,
         descending: bool,
         requested_type: ContentType,
+        excluded: &HashSet<PathBuf>,
     ) -> Option<PathBuf> {
-        let idx = self.find_next_index_of_type(self.current_index, descending, requested_type)?;
+        let idx = self.find_next_index_of_type_excluding(
+            self.current_index,
+            descending,
+            requested_type,
+            excluded,
+        )?;
         self.pool.get(idx).cloned()
     }
 
@@ -535,25 +491,4 @@ impl SmartQueue {
         }
         None
     }
-
-    fn find_next_index_of_type(
-        &self,
-        start_idx: usize,
-        descending: bool,
-        requested_type: ContentType,
-    ) -> Option<usize> {
-        self.find_next_index_of_type_excluding(
-            start_idx,
-            descending,
-            requested_type,
-            &EMPTY_EXCLUSIONS,
-        )
-    }
-}
-
-fn compare_weighted_paths(left: &(PathBuf, f32), right: &(PathBuf, f32)) -> Ordering {
-    right
-        .1
-        .total_cmp(&left.1)
-        .then_with(|| left.0.cmp(&right.0))
 }

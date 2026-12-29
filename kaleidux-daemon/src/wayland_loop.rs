@@ -22,13 +22,14 @@ fn sync_output_suspension(
     now: Instant,
 ) {
     let tracking = backend.fullscreen.available();
+    let gaming = ctx.monitor_manager.gaming_mode();
     suspended_since.retain(|name, _| ctx.renderers.contains_key(name));
     let mut suspend = Vec::new();
     let mut resume = Vec::new();
     for (name, renderer) in &mut ctx.renderers {
         renderer.wayland_fullscreen_tracking = tracking;
         let covered = renderer.pause_on_fullscreen && backend.fullscreen.covers(backend, name);
-        if covered || !power.is_powered(name) {
+        if gaming || covered || !power.is_powered(name) {
             if !suspended_since.contains_key(name) {
                 suspended_since.insert(name.clone(), now);
                 suspend.push(name.clone());
@@ -424,12 +425,16 @@ pub async fn run(config: orchestration::Config, log_level: Option<u8>) -> anyhow
         }
 
         ctx.sync_layer_rules();
-        ctx.sync_love_buttons(false, loop_start);
-        callback_flush_needed |= backend.sync_love_surfaces(&ctx, &qh, loop_start);
+        ctx.sync_love_buttons(backend.layer_shell.is_none(), loop_start);
+        if backend.layer_shell.is_some() {
+            callback_flush_needed |= backend.sync_love_surfaces(&ctx, &qh, loop_start);
+        }
         ctx.sync_desktop_audio();
         callback_flush_needed |= backend.sync_morph_input_regions(&ctx, &qh);
         ctx.mark_due_layer_redraws(Instant::now());
-        callback_flush_needed |= backend.sync_morph_surfaces(&mut ctx, &conn, &qh, loop_start);
+        if backend.layer_shell.is_some() {
+            callback_flush_needed |= backend.sync_morph_surfaces(&mut ctx, &conn, &qh, loop_start);
+        }
         {
             for (name, renderer) in &mut ctx.renderers {
                 if renderer.valid_content_type != crate::queue::ContentType::Video {

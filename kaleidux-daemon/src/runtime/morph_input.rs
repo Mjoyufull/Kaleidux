@@ -37,6 +37,7 @@ pub(crate) fn activate(
     pressed: [f32; 2],
     released: [f32; 2],
     gesture: MorphGesture,
+    held: bool,
 ) {
     if ctx.powered_off_outputs.contains(&output) {
         return;
@@ -45,12 +46,14 @@ pub(crate) fn activate(
         return;
     };
     if group.is_none()
-        && gesture == MorphGesture::Primary
+        && matches!(gesture, MorphGesture::Primary | MorphGesture::Secondary)
         && let Some(bounds) = renderer.composed_heart_bounds()
         && local_position(bounds, pressed).is_some()
         && local_position(bounds, released).is_some()
     {
-        if let Err(error) = super::love_button::toggle(ctx, &output) {
+        if let Err(error) =
+            super::love_button::toggle(ctx, &output, gesture == MorphGesture::Secondary, held)
+        {
             tracing::warn!("Love button failed: {error:#}");
         }
         return;
@@ -61,10 +64,13 @@ pub(crate) fn activate(
         .find_map(|(bounds, action)| {
             local_position(bounds, pressed)?;
             let position = local_position(bounds, released)?;
-            Some((action, position))
+            Some((action.to_owned(), position))
         });
     if let Some((action, position)) = activated {
-        ctx.script_manager.morph_action(action, &output, position);
+        if super::love_menu::activate(ctx, &output, &action) {
+            return;
+        }
+        ctx.script_manager.morph_action(&action, &output, position);
         if ctx.morph_events.receiver_count() != 0 {
             let _ = ctx.morph_events.send(MorphEvent {
                 output,

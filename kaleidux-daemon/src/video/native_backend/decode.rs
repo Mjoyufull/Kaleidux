@@ -21,7 +21,6 @@ pub struct NativeDecodeConfig {
     pub fanout: Arc<super::shared_decode::NativeDecodeFanout>,
     pub metrics: Arc<PerformanceMetrics>,
     pub control: Arc<NativePlaybackControl>,
-    pub max_publish_fps: Option<u32>,
     pub creation_start: Instant,
 }
 
@@ -364,7 +363,7 @@ pub(super) fn publish_frame(
         .min(u64::MAX as u128) as u64;
     if !super::super::should_publish_now(
         &state.last_publish_ns,
-        super::super::publish_interval_ns(config.max_publish_fps),
+        Some(config.fanout.publish_interval_ns()),
         now_ns,
     ) {
         return false;

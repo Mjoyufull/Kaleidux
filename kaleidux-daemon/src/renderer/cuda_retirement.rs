@@ -28,6 +28,7 @@ pub(super) fn retire(context: Arc<WgpuContext>, cache: CudaTextureCache) {
                     return;
                 }
                 drop(cache.timeline);
+                drop(cache.pending_source);
                 drop(cache.failed_source);
                 drop(cache.y_view);
                 drop(cache.uv_view);

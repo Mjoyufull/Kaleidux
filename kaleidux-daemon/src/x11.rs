@@ -28,6 +28,7 @@ pub struct X11Backend {
     pub atoms: Atoms,
     #[allow(clippy::type_complexity)]
     pub cached_monitors: parking_lot::Mutex<Option<Vec<(String, i16, i16, u16, u16)>>>,
+    display_profiles: parking_lot::Mutex<HashMap<String, crate::cache::taste::DisplayProfile>>,
     pub monitors_dirty: std::sync::atomic::AtomicBool,
     pub capabilities: X11Capabilities,
     present_event_ids: HashMap<Window, u32>,
@@ -137,6 +138,7 @@ impl X11Backend {
                 _net_wm_state_skip_taskbar,
             },
             cached_monitors: parking_lot::Mutex::new(None),
+            display_profiles: parking_lot::Mutex::new(HashMap::new()),
             monitors_dirty: std::sync::atomic::AtomicBool::new(true),
             capabilities,
             present_event_ids: HashMap::new(),
@@ -187,6 +189,7 @@ impl X11Backend {
             .randr_get_screen_resources_current(self.root)?
             .reply()?;
         let mut monitors = Vec::new();
+        let mut profiles = HashMap::new();
 
         for &crtc in &screen_res.crtcs {
             let crtc_info = self
@@ -199,6 +202,7 @@ impl X11Backend {
             } // Inactive CRTC
 
             // Find output name connected to this CRTC
+            let mut ppi = None;
             let mut name = format!("X11-{}", crtc); // Fallback
             if let Some(&output) = crtc_info.outputs.first() {
                 let output_info = self
@@ -206,8 +210,24 @@ impl X11Backend {
                     .randr_get_output_info(output, screen_res.config_timestamp)?
                     .reply()?;
                 name = String::from_utf8_lossy(&output_info.name).to_string();
+                if output_info.mm_width > 0 && output_info.mm_height > 0 {
+                    ppi = Some(
+                        f32::from(crtc_info.width).hypot(f32::from(crtc_info.height))
+                            / (output_info.mm_width as f32).hypot(output_info.mm_height as f32)
+                            * 25.4,
+                    );
+                }
             }
 
+            profiles.insert(
+                name.clone(),
+                crate::cache::taste::DisplayProfile {
+                    name: name.clone(),
+                    width: u32::from(crtc_info.width),
+                    height: u32::from(crtc_info.height),
+                    ppi,
+                },
+            );
             monitors.push((
                 name,
                 crtc_info.x,
@@ -222,6 +242,7 @@ impl X11Backend {
         {
             let mut cache = self.cached_monitors.lock();
             *cache = Some(monitors.clone());
+            *self.display_profiles.lock() = profiles;
             self.monitors_dirty
                 .store(false, std::sync::atomic::Ordering::SeqCst);
         }
@@ -238,6 +259,36 @@ impl X11Backend {
         }
 
         Ok(monitors)
+    }
+
+    pub(crate) fn display_profile(
+        &self,
+        name: &str,
+        width: u16,
+        height: u16,
+    ) -> crate::cache::taste::DisplayProfile {
+        self.display_profiles
+            .lock()
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| {
+                let screen = &self.conn.setup().roots[self.screen_num];
+                let ppi = (screen.width_in_millimeters > 0
+                    && screen.height_in_millimeters > 0
+                    && name == "X11-0")
+                    .then(|| {
+                        f32::from(width).hypot(f32::from(height))
+                            / f32::from(screen.width_in_millimeters)
+                                .hypot(f32::from(screen.height_in_millimeters))
+                            * 25.4
+                    });
+                crate::cache::taste::DisplayProfile {
+                    name: name.to_owned(),
+                    width: width.into(),
+                    height: height.into(),
+                    ppi,
+                }
+            })
     }
 
     pub fn create_wallpaper_window(

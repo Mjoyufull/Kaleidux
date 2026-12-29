@@ -19,7 +19,6 @@ const DRM_FORMAT_GR1616: u32 = fourcc(b'G', b'R', b'3', b'2');
 const VA_DRM_PRIME_2: u32 = 0x4000_0000;
 const VA_EXPORT_READ_ONLY: u32 = 0x0001;
 const VA_EXPORT_SEPARATE_LAYERS: u32 = 0x0004;
-#[cfg(feature = "backend-ffmpeg")]
 const VA_EXPORT_COMPOSED_LAYERS: u32 = 0x0008;
 
 pub(super) type ExportSurface =
@@ -37,7 +36,13 @@ pub(super) struct SurfaceLayout {
 pub(super) enum ExportFormat {
     #[cfg(feature = "backend-ffmpeg")]
     Nv12Composed,
+    P010Composed,
     P010Separate,
+}
+
+pub(super) fn prefer_combined_p010() -> bool {
+    std::env::var_os("KLD_VULKAN_SAMPLE_DMABUF").is_some_and(|v| v == "1")
+        && std::env::var_os("KLD_VULKAN_COMBINED_P010").is_some_and(|v| v == "1")
 }
 
 #[repr(C)]
@@ -101,6 +106,7 @@ pub(super) unsafe fn export_surface_layout(
     let flags = match format {
         #[cfg(feature = "backend-ffmpeg")]
         ExportFormat::Nv12Composed => VA_EXPORT_COMPOSED_LAYERS,
+        ExportFormat::P010Composed => VA_EXPORT_COMPOSED_LAYERS,
         ExportFormat::P010Separate => VA_EXPORT_SEPARATE_LAYERS,
     };
     // SAFETY: callers retain the synchronized producer buffer and loaded ABI.
@@ -172,6 +178,17 @@ fn adopt_layout(
                     && layer.drm_format == DRM_FORMAT_NV12
                     && layer.num_planes == 2,
                 "VA export is not a composed NV12 surface"
+            );
+            [plane(&descriptor, 0, 0), plane(&descriptor, 0, 1)]
+        }
+        ExportFormat::P010Composed => {
+            let layer = descriptor.layers[0];
+            anyhow::ensure!(
+                descriptor.fourcc == DRM_FORMAT_P010
+                    && descriptor.num_layers == 1
+                    && layer.drm_format == DRM_FORMAT_P010
+                    && layer.num_planes == 2,
+                "VA export is not a composed P010 surface"
             );
             [plane(&descriptor, 0, 0), plane(&descriptor, 0, 1)]
         }

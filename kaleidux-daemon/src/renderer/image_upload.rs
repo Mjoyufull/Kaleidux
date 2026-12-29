@@ -12,11 +12,16 @@ impl super::Renderer {
         self.upload_image_data(&data, width, height)
     }
 
-    pub fn upload_image_data(
+    fn upload_image_data(&mut self, data: &[u8], width: u32, height: u32) -> anyhow::Result<()> {
+        self.upload_image_data_shared(data, width, height, None)
+    }
+
+    pub(crate) fn upload_image_data_shared(
         &mut self,
         data: &[u8],
         width: u32,
         height: u32,
+        digest: Option<[u8; 32]>,
     ) -> anyhow::Result<()> {
         let upload_start = std::time::Instant::now();
 
@@ -28,7 +33,7 @@ impl super::Renderer {
             self.current_texture_view = None;
             if let Some(curr) = self.current_texture.take() {
                 if let Some((w, h)) = self.current_texture_size.take() {
-                    self.ctx.return_texture_to_pool(curr, w, h);
+                    self.ctx.return_shared_texture_to_pool(curr, w, h);
                 }
             }
         }
@@ -36,34 +41,57 @@ impl super::Renderer {
         // Static images are pre-sized close to the output in the CPU prep path, so
         // full mip chains mostly add upload cost and idle GPU memory without helping
         // transition correctness. Keep them single-mip so they can reuse the texture pool.
-        let texture = self.ctx.get_texture_from_pool(
-            width,
-            height,
-            wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_DST
-                | wgpu::TextureUsages::RENDER_ATTACHMENT,
-            self.metrics.as_deref(),
-        );
-
-        self.ctx.write_texture(
-            wgpu::ImageCopyTexture {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            data,
-            wgpu::ImageDataLayout {
-                offset: 0,
-                bytes_per_row: Some(4 * width),
-                rows_per_image: Some(height),
-            },
-            wgpu::Extent3d {
+        let key = digest.map(|digest| (digest, width, height));
+        let mut shared = self.ctx.shared_images.lock();
+        let cached = key
+            .and_then(|key| shared.get(&key))
+            .and_then(std::sync::Weak::upgrade);
+        let texture = if let Some(texture) = cached {
+            tracing::debug!(
+                "[IMAGE] {}: reused shared GPU texture {}x{}",
+                self.name,
+                width,
+                height
+            );
+            texture
+        } else {
+            let texture = self.ctx.get_texture_from_pool(
                 width,
                 height,
-                depth_or_array_layers: 1,
-            },
-        );
+                wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_DST
+                    | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                self.metrics.as_deref(),
+            );
+
+            self.ctx.write_texture(
+                wgpu::ImageCopyTexture {
+                    texture: &texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                data,
+                wgpu::ImageDataLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4 * width),
+                    rows_per_image: Some(height),
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+
+            let texture = std::sync::Arc::new(texture);
+            if let Some(key) = key {
+                shared.retain(|_, texture| texture.strong_count() > 0);
+                shared.insert(key, std::sync::Arc::downgrade(&texture));
+            }
+            texture
+        };
+        drop(shared);
 
         self.current_texture_view = Some(texture.create_view(&wgpu::TextureViewDescriptor {
             label: Some("Image Texture View"),

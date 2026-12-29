@@ -13,6 +13,7 @@ const DRM_FORMAT_GR88: u32 = drm_fourcc(b'G', b'R', b'8', b'8');
 const DRM_FORMAT_R16: u32 = drm_fourcc(b'R', b'1', b'6', b' ');
 const DRM_FORMAT_GR1616: u32 = drm_fourcc(b'G', b'R', b'3', b'2');
 const DRM_FORMAT_NV12: u32 = drm_fourcc(b'N', b'V', b'1', b'2');
+const DRM_FORMAT_P010: u32 = drm_fourcc(b'P', b'0', b'1', b'0');
 
 pub(super) struct ImportedLayer {
     pub(super) device: ash::Device,
@@ -47,12 +48,63 @@ pub(super) struct ImportedSource {
     pub(super) uv: CopySource,
 }
 
+pub(super) struct PhysicalDevice {
+    pub(super) instance: ash::Instance,
+    pub(super) handle: vk::PhysicalDevice,
+}
+
+impl PhysicalDevice {
+    fn check_sampling(
+        &self,
+        format: vk::Format,
+        flags: vk::ImageCreateFlags,
+        modifier: u64,
+    ) -> anyhow::Result<()> {
+        let mut drm = vk::PhysicalDeviceImageDrmFormatModifierInfoEXT::default()
+            .drm_format_modifier(modifier)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        let mut external = vk::PhysicalDeviceExternalImageFormatInfo::default()
+            .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+        let info = vk::PhysicalDeviceImageFormatInfo2::default()
+            .format(format)
+            .ty(vk::ImageType::TYPE_2D)
+            .tiling(vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT)
+            .usage(vk::ImageUsageFlags::SAMPLED)
+            .flags(flags)
+            .push_next(&mut drm)
+            .push_next(&mut external);
+        let mut properties = vk::ExternalImageFormatProperties::default();
+        let mut result = vk::ImageFormatProperties2::default().push_next(&mut properties);
+        // SAFETY: the physical device belongs to the live WGPU instance.
+        unsafe {
+            self.instance.get_physical_device_image_format_properties2(
+                self.handle,
+                &info,
+                &mut result,
+            )
+        }
+        .map_err(|error| {
+            anyhow::anyhow!("Cannot sample {format:?} with modifier {modifier:#x}: {error:?}")
+        })?;
+        anyhow::ensure!(
+            properties
+                .external_memory_properties
+                .external_memory_features
+                .contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE),
+            "Sampled DMA-BUF format is not importable"
+        );
+        Ok(())
+    }
+}
+
 pub(super) fn import_source(
     device: &ash::Device,
+    physical: &PhysicalDevice,
     external_memory_fd: &ash::khr::external_memory_fd::Device,
     descriptor: &NativeDmaBufFrame,
     width: u32,
     height: u32,
+    sampled: bool,
 ) -> anyhow::Result<ImportedSource> {
     let (allocation_width, allocation_height) =
         descriptor.allocation_extent.unwrap_or((width, height));
@@ -87,6 +139,11 @@ pub(super) fn import_source(
             DRM_FORMAT_NV12 if planes.len() == 2 => {
                 (vk::Format::G8_B8R8_2PLANE_420_UNORM, width, height)
             }
+            DRM_FORMAT_P010 if planes.len() == 2 && sampled => (
+                vk::Format::G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16,
+                width,
+                height,
+            ),
             DRM_FORMAT_R8 if planes.len() == 1 => (vk::Format::R8_UNORM, width, height),
             DRM_FORMAT_R16 if planes.len() == 1 => (vk::Format::R16_UNORM, width, height),
             DRM_FORMAT_GR1616 if planes.len() == 1 => {
@@ -106,16 +163,18 @@ pub(super) fn import_source(
         };
         let imported = import_layer(
             device,
+            physical,
             external_memory_fd,
             descriptor,
             &planes,
             format,
             layer_width,
             layer_height,
+            sampled,
         )?;
         let imported_index = layers.len();
         match fourcc {
-            DRM_FORMAT_NV12 => {
+            DRM_FORMAT_NV12 | DRM_FORMAT_P010 => {
                 y = Some(CopySource {
                     layer_index: imported_index,
                     aspect: vk::ImageAspectFlags::PLANE_0,
@@ -150,12 +209,14 @@ pub(super) fn import_source(
 
 fn import_layer(
     device: &ash::Device,
+    physical: &PhysicalDevice,
     external_memory_fd: &ash::khr::external_memory_fd::Device,
     descriptor: &NativeDmaBufFrame,
     planes: &[crate::video::NativeDmaBufPlane],
     format: vk::Format,
     width: u32,
     height: u32,
+    sampled: bool,
 ) -> anyhow::Result<ImportedLayer> {
     let mut object_indices = planes
         .iter()
@@ -197,12 +258,19 @@ fn import_layer(
         .plane_layouts(&layouts);
     let mut external = vk::ExternalMemoryImageCreateInfo::default()
         .handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+    let mut flags = if disjoint {
+        vk::ImageCreateFlags::DISJOINT
+    } else {
+        vk::ImageCreateFlags::empty()
+    };
+    if sampled && planes.len() == 2 {
+        flags |= vk::ImageCreateFlags::MUTABLE_FORMAT;
+    }
+    if sampled {
+        physical.check_sampling(format, flags, modifier_value)?;
+    }
     let image_info = vk::ImageCreateInfo::default()
-        .flags(if disjoint {
-            vk::ImageCreateFlags::DISJOINT
-        } else {
-            vk::ImageCreateFlags::empty()
-        })
+        .flags(flags)
         .image_type(vk::ImageType::TYPE_2D)
         .format(format)
         .extent(vk::Extent3D {
@@ -214,7 +282,11 @@ fn import_layer(
         .array_layers(1)
         .samples(vk::SampleCountFlags::TYPE_1)
         .tiling(vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT)
-        .usage(vk::ImageUsageFlags::TRANSFER_SRC)
+        .usage(if sampled {
+            vk::ImageUsageFlags::SAMPLED
+        } else {
+            vk::ImageUsageFlags::TRANSFER_SRC
+        })
         .sharing_mode(vk::SharingMode::EXCLUSIVE)
         .initial_layout(vk::ImageLayout::UNDEFINED)
         .push_next(&mut modifier)
@@ -401,11 +473,17 @@ fn bind_disjoint_plane_memory(
         .map_err(|error| anyhow::anyhow!("binding DMA-BUF image memory: {error:?}"))
 }
 
-pub(super) fn descriptor_key(descriptor: &NativeDmaBufFrame, width: u32, height: u32) -> u64 {
+pub(super) fn descriptor_key(
+    descriptor: &NativeDmaBufFrame,
+    width: u32,
+    height: u32,
+    sampled: bool,
+) -> u64 {
     // A NativeDmaBufInterop is scoped to one renderer/video-resource session.
     // Producers supply a stable allocation identity within the session.
     // The external image extent can differ from the visible frame extent.
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    sampled.hash(&mut hasher);
     descriptor.surface_id.hash(&mut hasher);
     width.hash(&mut hasher);
     height.hash(&mut hasher);

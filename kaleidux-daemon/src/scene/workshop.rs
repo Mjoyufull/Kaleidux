@@ -186,7 +186,16 @@ fn load_object(
                 Vec::new()
             }
         };
-        let mut layers = particles::emitters(preset, &recipe, object, sprite, &mask, canvas)?;
+        let path = dependency(object, objects, "path").map(|path| resolve_object(path, properties));
+        let mut layers = particles::emitters(
+            preset,
+            &recipe,
+            object,
+            sprite,
+            &mask,
+            path.as_ref(),
+            canvas,
+        )?;
         for layer in &mut layers {
             layer.additive = additive || object_additive(object);
         }
@@ -254,6 +263,17 @@ fn load_object(
     Ok(layer.into_iter().collect())
 }
 
+fn dependency<'a>(object: &Value, objects: &'a [Value], kind: &str) -> Option<&'a Value> {
+    let id = object["dependencies"]
+        .as_array()?
+        .iter()
+        .find(|dependency| dependency["type"] == kind)
+        .and_then(|dependency| number(&dependency["id"]))?;
+    objects
+        .iter()
+        .find(|object| number(&object["id"]) == Some(id))
+}
+
 fn emitter_mask(
     assets: &mut Assets,
     recipe: &Value,
@@ -269,18 +289,7 @@ fn emitter_mask(
     }) {
         return Ok(Vec::new());
     }
-    let id = object["dependencies"]
-        .as_array()
-        .and_then(|dependencies| {
-            dependencies
-                .iter()
-                .find(|dependency| dependency["type"] == "emitterimage")
-        })
-        .and_then(|dependency| number(&dependency["id"]))
-        .context("Image emitter has no mask dependency")?;
-    let mask = objects
-        .iter()
-        .find(|object| number(&object["id"]) == Some(id))
+    let mask = dependency(object, objects, "emitterimage")
         .context("Image emitter mask layer is missing")?;
     let mask = resolve_object(mask, values);
     let image = field(&mask["image"])

@@ -19,7 +19,7 @@ impl super::Renderer {
         if let Some(curr) = self.current_texture.take()
             && let Some((w, h)) = self.current_texture_size.take()
         {
-            self.ctx.return_texture_to_pool(curr, w, h);
+            self.ctx.return_shared_texture_to_pool(curr, w, h);
         }
         self.current_texture_view = None;
         self.current_external_view = Some(frame.view());

@@ -8,7 +8,10 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+mod compat;
 mod egl;
+mod geometry;
+mod storage;
 
 #[derive(Default, Deserialize)]
 struct Inputs {
@@ -37,29 +40,65 @@ fn main() -> Result<()> {
         "Invalid scene canvas size"
     );
     let root = path.parent().context("Missing scene directory")?;
-    let project = read_project(root)?;
+    let mut project = read_project(root)?;
+    let mut prepared = compat::prepare(&path, &mut project)?;
+    let mut storage = prepared.storage.take();
     let display = egl::Offscreen::new(width as u32, height as u32)?;
     let gl = &display.gl;
     let mut scene = SceneRenderer::new(
         gl,
-        root,
-        &path,
+        &prepared.root,
+        &prepared.entry,
         width,
         height,
         "auto-safe",
         project.as_ref(),
     )?;
-    scene.set_persist_storage(false);
+    scene.set_persist_storage(storage.is_some());
+    let diagnostics = scene.diagnostics();
+    eprintln!(
+        "[WORKSHOP] objects={} effects={} cameras={} puppets={} scripts={} script_failures={}",
+        diagnostics.objects,
+        diagnostics.effects_loaded,
+        diagnostics.cameras,
+        diagnostics.puppets,
+        diagnostics.script_bindings,
+        diagnostics.script_failures
+    );
+    for error in diagnostics
+        .shader_failures
+        .iter()
+        .chain(&diagnostics.script_errors)
+    {
+        eprintln!("[WORKSHOP] {error}");
+    }
     scene.set_paused(true);
     scene.set_volume(f32::from(volume.min(100)) / 100.0);
-    let media = scene
-        .uses_media()
-        .then(|| anima::media::MediaTracker::spawn(true));
-    let result = serve(&mut scene, gl, width, height, media.as_ref());
+    let media = (scene.uses_media()
+        || prepared
+            .geometry
+            .as_ref()
+            .is_some_and(geometry::Geometry::uses_media))
+    .then(|| anima::media::MediaTracker::spawn(true));
+    let result = serve(
+        &mut scene,
+        gl,
+        width,
+        height,
+        media.as_ref(),
+        &mut prepared.geometry,
+        &mut storage,
+    );
     if let Some(media) = media {
         media.stop();
     }
     scene.destroy(gl);
+    if let Some(geometry) = prepared.geometry {
+        geometry.destroy(gl);
+    }
+    if let Some(storage) = storage.as_mut() {
+        storage.flush(true)?;
+    }
     match result {
         Err(error)
             if error
@@ -94,6 +133,8 @@ fn serve(
     width: i32,
     height: i32,
     media: Option<&anima::media::MediaTracker>,
+    geometry: &mut Option<geometry::Geometry>,
+    storage: &mut Option<storage::Storage>,
 ) -> Result<()> {
     let mut input = BufReader::new(io::stdin().lock());
     let mut output = io::stdout().lock();
@@ -145,6 +186,9 @@ fn serve(
             b"R" => {}
             json => {
                 let mut signals: Inputs = serde_json::from_slice(json)?;
+                if let Some(geometry) = geometry {
+                    geometry.apply_properties(&signals.properties);
+                }
                 pointer_edges = std::mem::take(&mut signals.pointer_edges);
                 apply_inputs(scene, &mut frame, signals);
                 active = true;
@@ -172,12 +216,25 @@ fn serve(
                 frame.mouse = [x * width as f32, y * height as f32];
                 frame.mouse_down = button > 0.5;
                 clear_canvas(gl, width, height);
+                if let Some(geometry) = geometry {
+                    geometry.update(scene, &frame, storage.as_mut())?;
+                }
                 scene.render(gl, &frame)?;
             }
             (frame.mouse, frame.mouse_down, frame.delta) = current;
         }
         clear_canvas(gl, width, height);
+        if let Some(geometry) = geometry {
+            geometry.update(scene, &frame, storage.as_mut())?;
+        }
         active = scene.render(gl, &frame)?;
+        if let Some(geometry) = geometry {
+            geometry.render(gl, &frame)?;
+            active |= geometry.animated();
+        }
+        if let Some(storage) = storage {
+            storage.flush(false)?;
+        }
         // SAFETY: The current default framebuffer and readback buffer match these dimensions.
         unsafe {
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);

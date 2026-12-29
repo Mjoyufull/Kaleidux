@@ -168,7 +168,7 @@ impl super::Renderer {
                 return None;
             }
         };
-        self.record_native_import(descriptor.surface_id, cache_hit);
+        self.record_native_import(descriptor.surface_id, cache_hit, false);
         Some(crate::video::VideoFrame {
             storage: frame.storage.clone(),
             width: frame.width,
@@ -183,6 +183,59 @@ impl super::Renderer {
         })
     }
 
+    pub(super) fn sample_external_plane(&self, frame: &crate::video::VideoFrame) -> bool {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        matches!(
+            frame.format,
+            crate::video::VideoFrameFormat::DmaBufNv12 { .. }
+                | crate::video::VideoFrameFormat::NativeDmaBufNv12 { .. }
+                | crate::video::VideoFrameFormat::NativeDmaBufP010 { .. }
+        ) && *ENABLED.get_or_init(|| {
+            std::env::var_os("KLD_VULKAN_SAMPLE_DMABUF").is_some_and(|value| value == "1")
+        }) && self
+            .native_dmabuf_interop
+            .as_ref()
+            .is_none_or(|interop| interop.can_sample())
+    }
+
+    fn sample_external_into_rgba(
+        &mut self,
+        frame: &crate::video::VideoFrame,
+        descriptor: &crate::video::NativeDmaBufFrame,
+        output: &wgpu::Texture,
+    ) -> anyhow::Result<bool> {
+        let uniforms = self
+            .last_yuv_uniforms
+            .expect("video uniforms updated before upload");
+        let interop = match self.native_dmabuf_interop.as_mut() {
+            Some(interop) => interop,
+            None => self.native_dmabuf_interop.insert(
+                super::native_dmabuf_interop::NativeDmaBufInterop::new(&self.ctx)?,
+            ),
+        };
+        // WGPU tracks the output attachment, including any previous shader
+        // reads. The raw pass keeps the same layout on entry and exit.
+        let view = output.create_view(&Default::default());
+        let mut encoder = self.ctx.device.create_command_encoder(&Default::default());
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Prepare imported video colour target"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                resolve_target: None,
+                // Load lets WGPU initialize a new target once. The raw pass
+                // overwrites every pixel. Discard would make the next sample
+                // clear the target again and erase the raw pass.
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        }));
+        self.ctx.submit(std::iter::once(encoder.finish()));
+        interop.sample(&self.ctx, frame, descriptor, output, uniforms)
+    }
+
     pub(super) fn upload_frame_native_dmabuf(
         &mut self,
         video_frame: &crate::video::VideoFrame,
@@ -193,8 +246,30 @@ impl super::Renderer {
         origin: super::YuvOrigin,
     ) -> bool {
         let format = native_plane_format(video_frame);
+        if let Some(target) = output
+            && self.sample_external_plane(video_frame)
+        {
+            match self.sample_external_into_rgba(video_frame, descriptor, target) {
+                Ok(cache_hit) => {
+                    self.active_yuv_source = None;
+                    self.record_dmabuf_import(descriptor.surface_id, cache_hit, origin, true);
+                    return true;
+                }
+                Err(error) => {
+                    if let Some(interop) = self.native_dmabuf_interop.as_mut() {
+                        interop.sample_rejected = true;
+                    }
+                    warn!(
+                        "[NATIVE-SAMPLE] {}: {error:#}, using plane copies",
+                        self.name
+                    );
+                }
+            }
+        }
         match self.stage_native_dmabuf(video_frame, output, width, height, descriptor) {
-            Ok(cache_hit) => self.record_dmabuf_import(descriptor.surface_id, cache_hit, origin),
+            Ok(cache_hit) => {
+                self.record_dmabuf_import(descriptor.surface_id, cache_hit, origin, false)
+            }
             Err(error) => {
                 if format == super::YuvFormat::P010 {
                     if let Some(metrics) = &self.metrics {
@@ -419,16 +494,18 @@ impl super::Renderer {
         )));
     }
 
-    fn record_native_import(&self, surface_id: u64, cache_hit: bool) {
+    fn record_native_import(&self, surface_id: u64, cache_hit: bool, sampled: bool) {
         if let Some(metrics) = &self.metrics {
             metrics.record_video_backend_metric(if cache_hit {
                 crate::observability::video_backend::VideoBackendMetricKind::NativeImportCacheHit
             } else {
                 crate::observability::video_backend::VideoBackendMetricKind::NativeImportCacheMiss
             });
-            metrics.record_video_backend_metric(
-                crate::observability::video_backend::VideoBackendMetricKind::NativeGpuCopy,
-            );
+            metrics.record_video_backend_metric(if sampled {
+                crate::observability::video_backend::VideoBackendMetricKind::NativeExternalSample
+            } else {
+                crate::observability::video_backend::VideoBackendMetricKind::NativeGpuCopy
+            });
         }
         if !cache_hit {
             info!(
@@ -438,9 +515,21 @@ impl super::Renderer {
         }
     }
 
-    fn record_dmabuf_import(&self, surface_id: u64, cache_hit: bool, origin: super::YuvOrigin) {
+    fn record_dmabuf_import(
+        &self,
+        surface_id: u64,
+        cache_hit: bool,
+        origin: super::YuvOrigin,
+        sampled: bool,
+    ) {
+        if sampled && !cache_hit {
+            info!(
+                "[NATIVE-SAMPLE] {}: sampled decoder surface={} directly on Vulkan",
+                self.name, surface_id
+            );
+        }
         if origin == super::YuvOrigin::NativeDmaBuf {
-            self.record_native_import(surface_id, cache_hit);
+            self.record_native_import(surface_id, cache_hit, sampled);
             return;
         }
         if let Some(metrics) = &self.metrics {
@@ -450,7 +539,11 @@ impl super::Renderer {
             } else {
                 VideoBackendMetricKind::AppsinkDmaBufImportCacheMiss
             });
-            metrics.record_video_backend_metric(VideoBackendMetricKind::AppsinkDmaBufGpuCopy);
+            metrics.record_video_backend_metric(if sampled {
+                VideoBackendMetricKind::AppsinkExternalSample
+            } else {
+                VideoBackendMetricKind::AppsinkDmaBufGpuCopy
+            });
         }
         if !cache_hit {
             info!(

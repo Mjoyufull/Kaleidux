@@ -80,3 +80,23 @@ fn history_navigation_preserves_sequential_excerpt_continuation_with_multiple_vi
         assert_ne!(queue.pick_next(), Some(first_path));
     }
 }
+
+#[test]
+fn explicit_sequence_works_when_global_excerpts_are_disabled_and_pool_has_one_video() {
+    let video = PathBuf::from("long.mp4");
+    let mut queue = make_test_queue(
+        vec![video.clone()],
+        crate::orchestration::SortingStrategy::Ascending,
+        100,
+        HashMap::from([(video.clone(), ContentType::Video)]),
+    );
+    queue.set_sequence(&video, std::time::Duration::from_secs(5));
+    queue.configure_excerpts(std::time::Duration::from_secs(30), false);
+    queue.enqueue_selected_image(video.clone());
+    assert_eq!(queue.pick_next(), Some(video.clone()));
+    queue.register_video_duration(&video, 60_000_000_000);
+    let first = queue.current_window().unwrap();
+    assert_eq!(first.end_ns - first.start_ns, 5_000_000_000);
+    assert_eq!(queue.pick_next(), Some(video));
+    assert!(queue.current_window().unwrap().start_ns > first.start_ns);
+}

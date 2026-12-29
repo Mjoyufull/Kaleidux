@@ -1,7 +1,7 @@
 //! Compiles validated layer sources and binds per-stage uniforms and intermediate targets.
 
 use super::WgpuContext;
-use super::layer_source::{HEART, PreparedLayers, assemble};
+use super::layer_source::{HEART, PreparedLayers, assemble, assemble_supersampled};
 use kaleidux_common::LayerStage;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -279,14 +279,14 @@ impl LayerPipelines {
     pub(super) fn love(ctx: &WgpuContext, format: wgpu::TextureFormat) -> Self {
         let prepared = PreparedLayers {
             stage: LayerStage::Morph,
-            fps: 30,
+            fps: kaleidux_common::LAYER_FPS_UNLIMITED,
             source: None,
             feedback: None,
             #[cfg(feature = "retroarch-shaders")]
             retro: None,
             shaders: vec![super::layer_source::PreparedLayer {
                 name: "heart".into(),
-                source: assemble(LayerStage::Morph, HEART),
+                source: assemble_supersampled(HEART),
                 fragment_only: false,
                 assets: [None, None, None, None],
                 video: None,

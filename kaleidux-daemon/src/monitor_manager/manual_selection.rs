@@ -9,6 +9,7 @@ impl MonitorManager {
         &mut self,
         output_name: Option<String>,
     ) -> HashMap<String, (PathBuf, crate::queue::ContentType)> {
+        self.sync_queue_preferences();
         let mut changes = HashMap::new();
         match &self.config.global.monitor_behavior {
             MonitorBehavior::Independent => {
@@ -163,6 +164,7 @@ impl MonitorManager {
         &mut self,
         output_name: Option<String>,
     ) -> HashMap<String, (PathBuf, crate::queue::ContentType)> {
+        self.sync_queue_preferences();
         let mut changes = HashMap::new();
         match &self.config.global.monitor_behavior {
             MonitorBehavior::Independent => {

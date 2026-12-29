@@ -34,7 +34,7 @@ vec2 cover(vec2 uv, float screen_ratio, float content_ratio) {
     if (scale > 1.0) {
         // Screen is wider than content: Fit Width, Crop Height (Zoom In Y)
         // We divide Y offset by scale to map 0..1 ScreenY to 0.25..0.75 ContentY
-        return vec2(uv.x, (uv.y - 0.5) / scale + 0.5);
+        return vec2(uv.x, uv.y / scale + (1.0 - 1.0 / scale) * (0.5 - 0.1 * smoothstep(2.0, 2.5, screen_ratio)));
     } else {
         // Content is wider than screen: Fit Height, Crop Width (Zoom In X)
         // We multiply X offset by scale (where scale < 1.0) to map 0..1 ScreenX to subset ContentX

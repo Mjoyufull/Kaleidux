@@ -8,6 +8,8 @@ mod import;
 mod linear;
 #[path = "native_dmabuf_interop/retirement.rs"]
 mod retirement;
+#[path = "native_dmabuf_interop/sample.rs"]
+mod sample;
 #[path = "native_dmabuf_interop/source_cache.rs"]
 mod source_cache;
 
@@ -21,6 +23,8 @@ use std::sync::Arc;
 use tracing::{debug, info};
 
 struct CachedSource {
+    // Views must be destroyed before the imported backing images.
+    sampled: Option<sample::Binding>,
     imported: import::ImportedSource,
     last_used: u64,
     staging_destinations: Option<(vk::Image, vk::Image)>,
@@ -49,10 +53,12 @@ struct CachedSource {
 enum CopyMode {
     WgpuStaging,
     LinearWayland,
+    Sampled,
 }
 
 pub(super) struct NativeDmaBufInterop {
     device: ash::Device,
+    physical: import::PhysicalDevice,
     external_memory_fd: ash::khr::external_memory_fd::Device,
     external_semaphore_fd: ash::khr::external_semaphore_fd::Device,
     queue: vk::Queue,
@@ -62,6 +68,8 @@ pub(super) struct NativeDmaBufInterop {
     sources: HashMap<u64, CachedSource>,
     active_session_id: Option<u64>,
     source_sequence: u64,
+    sampling: Option<Arc<sample::Pipeline>>,
+    pub(super) sample_rejected: bool,
 }
 
 impl NativeDmaBufInterop {
@@ -75,6 +83,10 @@ impl NativeDmaBufInterop {
                     let instance = hal_device.shared_instance().raw_instance().clone();
                     let device = hal_device.raw_device().clone();
                     Ok::<_, anyhow::Error>((
+                        import::PhysicalDevice {
+                            instance: instance.clone(),
+                            handle: hal_device.raw_physical_device(),
+                        },
                         ash::khr::external_memory_fd::Device::new(&instance, &device),
                         ash::khr::external_semaphore_fd::Device::new(&instance, &device),
                         device,
@@ -84,7 +96,14 @@ impl NativeDmaBufInterop {
                 })
                 .ok_or_else(|| anyhow::anyhow!("WGPU core Vulkan device is unavailable"))??
         };
-        let (external_memory_fd, external_semaphore_fd, device, queue, queue_family_index) = raw;
+        let (
+            physical,
+            external_memory_fd,
+            external_semaphore_fd,
+            device,
+            queue,
+            queue_family_index,
+        ) = raw;
 
         let command_pool_info = vk::CommandPoolCreateInfo::default()
             .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER)
@@ -119,6 +138,7 @@ impl NativeDmaBufInterop {
         });
         Ok(Self {
             device,
+            physical,
             external_memory_fd,
             external_semaphore_fd,
             queue,
@@ -128,6 +148,8 @@ impl NativeDmaBufInterop {
             sources: HashMap::new(),
             active_session_id: None,
             source_sequence: 0,
+            sampling: None,
+            sample_rejected: false,
         })
     }
 
@@ -148,11 +170,11 @@ impl NativeDmaBufInterop {
             self.active_session_id = Some(session_id);
         }
         self.reap_completed();
-        let key = import::descriptor_key(descriptor, width, height);
+        let key = import::descriptor_key(descriptor, width, height, false);
         let cache_hit = self.sources.contains_key(&key);
         self.prepare_source_slot(key)?;
         if !cache_hit {
-            let source = self.import_cached_source(descriptor, width, height)?;
+            let source = self.import_cached_source(descriptor, width, height, false)?;
             debug!(
                 "[NATIVE-IMPORT] imported surface={} key={key:#x} layers={}",
                 descriptor.surface_id,
@@ -276,11 +298,11 @@ impl NativeDmaBufInterop {
             self.active_session_id = Some(session_id);
         }
         self.reap_completed();
-        let key = import::descriptor_key(descriptor, width, height);
+        let key = import::descriptor_key(descriptor, width, height, false);
         let cache_hit = self.sources.contains_key(&key);
         self.prepare_source_slot(key)?;
         if !cache_hit {
-            let source = self.import_cached_source(descriptor, width, height)?;
+            let source = self.import_cached_source(descriptor, width, height, false)?;
             self.sources.insert(key, source);
         }
         let source = self.sources.get_mut(&key).expect("source inserted above");

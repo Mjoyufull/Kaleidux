@@ -4,6 +4,11 @@ use super::video_layout::chroma_plane_extent;
 use std::time::Instant;
 use tracing::{error, info, warn};
 
+fn async_cuda_handoff() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("KLD_CUDA_ASYNC_TIMELINE").is_some_and(|v| v == "1"))
+}
+
 fn cuda_frame_sync_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
@@ -186,6 +191,7 @@ impl super::Renderer {
                 uv_pitch: uv_layout.row_pitch,
                 uv_offset: uv_layout.offset,
                 timeline,
+                pending_source: None,
                 failed_source: None,
                 width,
                 height,
@@ -226,9 +232,16 @@ impl super::Renderer {
             let mut cuda_copy_duration = std::time::Duration::ZERO;
             let cuda_sync_duration;
             let used_timeline = if let Some(timeline) = cache.timeline.as_mut() {
+                let asynchronous = async_cuda_handoff();
                 let (release, ready) = timeline.next_frame_values();
                 let handshake_start = Instant::now();
                 let result = (|| -> Result<(), String> {
+                    if let Some((value, _)) = &cache.pending_source {
+                        timeline
+                            .wait_cuda_signal(*value)
+                            .map_err(|error| error.to_string())?;
+                        cache.pending_source = None;
+                    }
                     self.ctx
                         .with_raw_queue_lock(|| timeline.signal_vulkan_release(release))
                         .map_err(|error| error.to_string())?;
@@ -254,9 +267,11 @@ impl super::Renderer {
                     ci.signal_timeline_async(timeline.cuda(), ready)?;
                     // Only the release and acquire submissions need the queue lock.
                     // The host wait can outlast a display interval on a busy GPU.
-                    timeline
-                        .wait_cuda_signal(ready)
-                        .map_err(|error| error.to_string())?;
+                    if !asynchronous {
+                        timeline
+                            .wait_cuda_signal(ready)
+                            .map_err(|error| error.to_string())?;
+                    }
                     self.ctx
                         .with_raw_queue_lock(|| timeline.acquire_cuda_planes(ready))
                         .map_err(|error| error.to_string())
@@ -275,8 +290,11 @@ impl super::Renderer {
                     return false;
                 }
                 cuda_sync_duration = handshake_start.elapsed().saturating_sub(cuda_copy_duration);
-                // The host confirmed CUDA's signal. Vulkan reads the copied
-                // planes, so the decoder can reuse its original surface now.
+                // The queue waits on CUDA before sampling. In asynchronous mode
+                // retain exactly one producer until the next handoff or retirement.
+                if asynchronous {
+                    cache.pending_source = guard.take().map(|source| (ready, source));
+                }
                 true
             } else {
                 if let Err(error) = ci.synchronize() {
@@ -331,6 +349,9 @@ impl super::Renderer {
 
         if let Some(metrics) = &self.metrics {
             use crate::observability::video_backend::VideoBackendMetricKind;
+            if used_timeline && async_cuda_handoff() {
+                metrics.record_video_backend_metric(VideoBackendMetricKind::CudaAsyncHandoff);
+            }
             metrics.record_video_backend_metric(if used_timeline {
                 VideoBackendMetricKind::CudaTimelineHandoff
             } else {

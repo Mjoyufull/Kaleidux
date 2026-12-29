@@ -322,7 +322,12 @@ impl MainLoopContext {
                         data.len()
                     );
                     let upload_start = Instant::now();
-                    let _ = r.upload_image_data(data.as_ref(), msg.width, msg.height);
+                    let _ = r.upload_image_data_shared(
+                        data.as_ref(),
+                        msg.width,
+                        msg.height,
+                        msg.shared_digest,
+                    );
                     let upload_duration = upload_start.elapsed();
                     if let Some(profile) = &msg.profile {
                         self.metrics.record_image_stage_timings(

@@ -119,7 +119,11 @@ impl MpvPlayer {
                 .unwrap_or_else(|| "all=warn".to_string());
             init.set_option("msg-level", msg_level.as_str())?;
             init.set_option("hwdec", hwdec_mode.as_str())?;
-            apply_fast_gpu_options(&init);
+            apply_fast_gpu_options(
+                &init,
+                uri.starts_with("https://") || uri.starts_with("http://"),
+                render_size,
+            );
             #[cfg(feature = "network-sources")]
             if uri.starts_with("https://") || uri.starts_with("http://") {
                 init.set_option("user-agent", source.user_agent())?;

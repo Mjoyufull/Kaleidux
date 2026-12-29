@@ -13,7 +13,8 @@ anyhow = "1.0"
 clap.workspace = true
 fast_image_resize = "6"
 image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png", "qoi", "webp"] }
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "event"] }
+signal-hook = "0.3"
 smithay-client-toolkit = { version = "0.20", default-features = false }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }

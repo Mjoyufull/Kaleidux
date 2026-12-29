@@ -27,7 +27,8 @@ impl super::Renderer {
             ) {
                 if let Some(old) = self.current_texture.take() {
                     let (old_width, old_height) = (old.width(), old.height());
-                    self.ctx.return_texture_to_pool(old, old_width, old_height);
+                    self.ctx
+                        .return_shared_texture_to_pool(old, old_width, old_height);
                 }
                 self.current_texture_view =
                     Some(output.create_view(&wgpu::TextureViewDescriptor {
@@ -35,7 +36,7 @@ impl super::Renderer {
                         format: Some(wgpu::TextureFormat::Rgba8UnormSrgb),
                         ..Default::default()
                     }));
-                self.current_texture = Some(output);
+                self.current_texture = Some(std::sync::Arc::new(output));
                 self.current_texture_size = Some((width, height));
                 self.current_aspect = width as f32 / height as f32;
                 self.current_span_source = false;
@@ -71,9 +72,10 @@ impl super::Renderer {
             format: Some(wgpu::TextureFormat::Rgba8UnormSrgb),
             ..Default::default()
         }));
-        if let Some(old) = self.current_texture.replace(texture) {
+        if let Some(old) = self.current_texture.replace(std::sync::Arc::new(texture)) {
             let (old_width, old_height) = (old.width(), old.height());
-            self.ctx.return_texture_to_pool(old, old_width, old_height);
+            self.ctx
+                .return_shared_texture_to_pool(old, old_width, old_height);
         }
         self.current_texture_size = Some((width, height));
         self.current_aspect = width as f32 / height as f32;

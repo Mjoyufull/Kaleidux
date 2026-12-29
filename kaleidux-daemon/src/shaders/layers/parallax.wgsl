@@ -10,7 +10,7 @@ fn layer(uv: vec2<f32>) -> vec4<f32> {
     let shifted = centre + (local - centre) * (1.0 - 0.085 * strength);
     var depth = 1.0 - smoothstep(0.08, 0.7, length(local - centre));
     if USE_DEPTH {
-        let cover = centre + (shifted - centre) * frame.content_uv.xy;
+        let cover = shifted * frame.content_uv.xy + (1.0 - frame.content_uv.xy) * vec2<f32>(0.5, frame.content_uv.w);
         let tiled = fract(shifted * frame.content_uv.xy);
         let depth_uv = select(cover, tiled, frame.content_uv.z > 0.5);
         let packed = textureSampleLevel(kld_depth, kld_sampler, depth_uv, 0.0).rg;

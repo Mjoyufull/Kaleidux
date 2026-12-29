@@ -73,6 +73,13 @@ impl OutputOrchestrator {
     }
 
     pub(super) fn cycle_duration(&self) -> Duration {
+        if let Some(duration) = self
+            .queue
+            .as_ref()
+            .and_then(|queue| queue.sequence_duration(self.current_path.as_deref()?))
+        {
+            return duration;
+        }
         self.config.duration.saturating_add(self.phase_offset)
     }
 
@@ -175,6 +182,10 @@ impl OutputOrchestrator {
 
     pub fn pick_next(&mut self) -> Option<(PathBuf, ContentType)> {
         if let Some(queue) = &mut self.queue {
+            if queue.preference_outputs.as_slice() != [self._name.as_str()] {
+                queue.preference_outputs.clear();
+                queue.preference_outputs.push(self._name.clone());
+            }
             info!("[PICK] {}: Calling queue.pick_next()", self._name);
             if let Some(path) = queue.pick_next() {
                 return self.apply_selected_path(path);
@@ -188,6 +199,10 @@ impl OutputOrchestrator {
         excluded: &HashSet<PathBuf>,
     ) -> Option<(PathBuf, ContentType)> {
         if let Some(queue) = &mut self.queue {
+            if queue.preference_outputs.as_slice() != [self._name.as_str()] {
+                queue.preference_outputs.clear();
+                queue.preference_outputs.push(self._name.clone());
+            }
             info!(
                 "[PICK] {}: Calling queue.pick_next_excluding() with {} excluded",
                 self._name,

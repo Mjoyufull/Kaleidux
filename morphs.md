@@ -22,6 +22,9 @@ shader clocks and `resume` continues from the held time.
 
 The bottom-right glass heart marks the current wallpaper as a favorite.
 Click to toggle it. When loved, it plays the animation and settles pink.
+Right-click for a blue soft dislike, then right-click again to skip the
+wallpaper in automatic selection. Hold the right button for half a second
+to rate it on another display.
 The animation also plays on arrival at a loved wallpaper by default.
 Use `love-heart`, `love-heart-position` and `love-heart-animate-on-show` in
 `[global]` to configure it. `kldctl love` and `kldctl unlove` update it too.
@@ -274,9 +277,9 @@ kldctl set ~/.cache/kaleidux-depth/HASH.color.png
 kldctl shader "parallax=$HOME/.cache/kaleidux-depth/HASH.depth16.png|intensity=0.7"
 ```
 
-Keep the depth maps outside scanned wallpaper directories. The shader
-samples the depth map in screen coordinates, so use a pair with the same
-aspect ratio as the output for alignment, or crop both to match in advance.
+Sibling `*.depth.png` files are excluded from the slideshow and can be generated
+with `./target/release/kldctl -Syy --depth-tool "$PWD/examples/shiftpaper-depth.sh"`.
+Use the matching source image and depth map for alignment.
 For another depth provider, save its map as a grayscale 16-bit PNG with
 white for near objects and black for far objects.
 
@@ -473,10 +476,13 @@ order in the same area. `padding = [x, y]` insets a node. A leaf supplies
 ```
 
 `aa=4x` evaluates a WGSL morph at four rotated subpixel positions and
-resolves coverage. It is opt-in per layer, including glass and bitmap
-morphs, and also works with single-pass WGSL wallpapers. `--glass-aa`
-applies it to the player's glass. Wallpaper FXAA is a spatial shader pass
-and is off until added to the shader stack.
+resolves coverage. It is enabled by default for WGSL morphs, including glass
+and bitmap morphs. The favorite heart samples its original soft opacity field
+on both the independent Wayland surface and the composed renderer. The wider
+translucent areas at the sides and bottom are part of the glass shape.
+Set `aa=off` on a layer to reduce its rendering cost. Single-pass WGSL wallpaper
+supersampling remains opt-in. Use `--no-glass-aa` to disable it for the player's glass.
+Wallpaper FXAA is a spatial shader pass and is off until added to the shader stack.
 
 ## Custom control commands
 

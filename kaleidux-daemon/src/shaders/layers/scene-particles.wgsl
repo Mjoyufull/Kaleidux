@@ -77,8 +77,10 @@ fn kld_vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
         let index = min(PARTICLE_MASK_SIZE - 1u, u32(seed(id + 41u) * f32(PARTICLE_MASK_SIZE)));
         origin = points[index];
     }
-    let point = (origin + velocity * elapsed + 0.5 * PARTICLE_GRAVITY * elapsed * elapsed
-        + (uv - 0.5) * size) / PARTICLE_CANVAS;
+    var position = origin + velocity * elapsed + 0.5 * PARTICLE_GRAVITY * elapsed * elapsed;
+    /* PATH_MOTION */
+    /* PATH_FORCE */
+    let point = (position + (uv - 0.5) * size) / PARTICLE_CANVAS;
     result.position = vec4<f32>(point.x * 2.0 - 1.0, 1.0 - point.y * 2.0, 0.0, 1.0);
     let life_progress = elapsed / lifetime;
     let opacity = mix(PARTICLE_ALPHA_RANGE.x, PARTICLE_ALPHA_RANGE.y, pow(seed(id + 47u), PARTICLE_ALPHA_EXPONENT));

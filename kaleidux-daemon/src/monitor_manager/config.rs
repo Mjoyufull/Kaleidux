@@ -232,6 +232,7 @@ impl MonitorManager {
     ) -> Result<Self> {
         // Create shared cache instance once for all queues
         let cache = Arc::new(FileCache::new()?);
+        cache.taste.write().policy = config.global.loveit;
 
         Ok(Self {
             config,
@@ -258,6 +259,7 @@ impl MonitorManager {
     #[allow(dead_code)]
     pub fn update_config(&mut self, config: Config) {
         let previous_behavior = self.config.global.monitor_behavior.clone();
+        self.cache.taste.write().policy = config.global.loveit;
         self.config = config;
         let cache = self.cache.clone();
         let metrics = self.metrics.clone();

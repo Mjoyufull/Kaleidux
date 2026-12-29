@@ -101,8 +101,8 @@ def glass_layers(args, track, timeline, prefix):
             opacity = args.glass_opacity
             if opacity is not None:
                 spec += f"|opacity={opacity}"
-            if args.glass_aa:
-                spec += "|aa=4x"
+            if not args.glass_aa:
+                spec += "|aa=off"
         return f"{spec}|action={prefix}{action}" if action else spec
 
     def label(value, box, colour, font, align="left", action=None, absolute=False, highlight=None):
@@ -403,7 +403,8 @@ def main():
                      help="Fetch HTTP artwork URLs supplied by the desktop player")
     cli.add_argument("--glass-tint", help="Glass tint in #RRGGBB or #RRGGBBAA")
     cli.add_argument("--glass-opacity", type=float, help="Glass material opacity multiplier from 0 to 1")
-    cli.add_argument("--glass-aa", action=argparse.BooleanOptionalAction, default=False)
+    cli.add_argument("--glass-aa", action=argparse.BooleanOptionalAction, default=True,
+                     help="Supersample the glass controls and backgrounds (default on)")
     cli.add_argument("--art", type=Path, help="Override the local album art")
     cli.add_argument("--font", default=desktop_font())
     cli.add_argument("--lyrics-font", help="Use a different font for lyrics")

@@ -24,14 +24,14 @@ pub(super) struct DesktopPointer {
     positions: HashMap<InputTarget, ([f32; 4], bool)>,
     edges: Vec<(String, [f32; 4])>,
     activations: Vec<Activation>,
-    love_activations: Vec<String>,
+    love_activations: Vec<(String, bool, bool)>,
 }
 
 struct SeatPointer {
     pointer: WlPointer,
     buttons: [bool; 2],
     pressed: [Option<(InputTarget, [f32; 2])>; 2],
-    love_pressed: Option<String>,
+    love_pressed: Option<(String, u32, u32)>,
 }
 
 struct Activation {
@@ -54,7 +54,8 @@ impl DesktopPointer {
         self.edges.retain(|(output, _)| output != name);
         self.activations
             .retain(|activation| activation.target.output != name);
-        self.love_activations.retain(|output| output != name);
+        self.love_activations
+            .retain(|(output, _, _)| output != name);
         for seat in self.seats.values_mut() {
             for pressed in &mut seat.pressed {
                 if pressed
@@ -64,7 +65,11 @@ impl DesktopPointer {
                     *pressed = None;
                 }
             }
-            if seat.love_pressed.as_deref() == Some(name) {
+            if seat
+                .love_pressed
+                .as_ref()
+                .is_some_and(|(output, _, _)| output == name)
+            {
                 seat.love_pressed = None;
             }
         }
@@ -112,8 +117,8 @@ impl WaylandBackend {
     }
 
     pub(crate) fn dispatch_morph_pointer(&mut self, ctx: &mut MainLoopContext) {
-        for output in self.pointer.love_activations.drain(..) {
-            if let Err(error) = crate::runtime::love_button::toggle(ctx, &output) {
+        for (output, secondary, held) in self.pointer.love_activations.drain(..) {
+            if let Err(error) = crate::runtime::love_button::toggle(ctx, &output, secondary, held) {
                 tracing::warn!("Love button failed: {error:#}");
             }
         }
@@ -137,6 +142,7 @@ impl WaylandBackend {
                 activation.pressed,
                 activation.released,
                 activation.gesture,
+                false,
             );
         }
     }
@@ -224,17 +230,25 @@ impl PointerHandler for WaylandBackend {
                     .find(|seat| seat.pointer == *pointer)
                 {
                     match event.kind {
-                        PointerEventKind::Press {
-                            button: BTN_LEFT, ..
-                        } if inside => seat.love_pressed = Some(name),
-                        PointerEventKind::Release {
-                            button: BTN_LEFT, ..
-                        } => {
-                            if seat.love_pressed.take().as_deref() == Some(&name)
+                        PointerEventKind::Press { button, time, .. }
+                            if inside && matches!(button, BTN_LEFT | BTN_RIGHT) =>
+                        {
+                            seat.love_pressed = Some((name, button, time))
+                        }
+                        PointerEventKind::Release { button, time, .. }
+                            if matches!(button, BTN_LEFT | BTN_RIGHT) =>
+                        {
+                            if let Some((output, pressed, started)) = seat.love_pressed.take()
+                                && output == name
+                                && pressed == button
                                 && inside
                                 && self.pointer.love_activations.len() < 64
                             {
-                                self.pointer.love_activations.push(name);
+                                self.pointer.love_activations.push((
+                                    name,
+                                    button == BTN_RIGHT,
+                                    time.wrapping_sub(started) >= 500,
+                                ));
                             }
                         }
                         PointerEventKind::Leave { .. } => seat.love_pressed = None,

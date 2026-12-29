@@ -35,7 +35,7 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
 fn cover(uv: vec2<f32>, screen_ratio: f32, content_ratio: f32) -> vec2<f32> {
     let scale = screen_ratio / content_ratio;
     if (scale > 1.0) {
-        return vec2<f32>(uv.x, (uv.y - 0.5) / scale + 0.5);
+        return vec2<f32>(uv.x, uv.y / scale + (1.0 - 1.0 / scale) * (0.5 - 0.1 * smoothstep(2.0, 2.5, screen_ratio)));
     }
     return vec2<f32>((uv.x - 0.5) * scale + 0.5, uv.y);
 }

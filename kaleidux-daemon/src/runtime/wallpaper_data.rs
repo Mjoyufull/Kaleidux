@@ -79,6 +79,7 @@ impl MainLoopContext {
                     }
                 }
             });
+            let duration = self.monitor_manager.shared_cycle_duration(&name);
             Ok(WallpaperInfo {
                 width: renderer.config.width,
                 height: renderer.config.height,
@@ -93,8 +94,7 @@ impl MainLoopContext {
                 transition_progress: renderer
                     .transition_active
                     .then_some(renderer.transition_progress),
-                slideshow_duration_ns: output.config.duration.as_nanos().min(u64::MAX as u128)
-                    as u64,
+                slideshow_duration_ns: duration.as_nanos().min(u64::MAX as u128) as u64,
                 media_duration_ns: None,
                 scene_start_ns: None,
                 scene_duration_ns: None,

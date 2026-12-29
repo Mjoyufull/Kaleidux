@@ -61,7 +61,7 @@ uniform vec4 sampling_geometry;
 
 vec2 source_coordinate(vec2 uv) {
     float scale = geometry_and_range.x / geometry_and_range.y;
-    if (scale > 1.0) uv.y = (uv.y - 0.5) / scale + 0.5;
+    if (scale > 1.0) uv.y = uv.y / scale + (1.0 - 1.0 / scale) * (0.5 - 0.1 * smoothstep(2.0, 2.5, geometry_and_range.x));
     else uv.x = (uv.x - 0.5) * scale + 0.5;
 
     float rotation = sampling_geometry.x;

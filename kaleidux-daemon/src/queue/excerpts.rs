@@ -67,17 +67,36 @@ impl ExcerptPlan {
 }
 
 impl SmartQueue {
+    pub(crate) fn set_sequence(&mut self, path: &Path, length: Duration) {
+        self.explicit_excerpt_lengths
+            .insert(path.to_owned(), length.as_nanos() as u64);
+        self.excerpt_plans.remove(path);
+    }
+
+    pub(crate) fn sequence_duration(&self, path: &Path) -> Option<Duration> {
+        self.explicit_excerpt_lengths
+            .get(path)
+            .copied()
+            .map(Duration::from_nanos)
+    }
+
     pub(crate) fn configure_excerpts(&mut self, length: Duration, enabled: bool) {
         let length_ns = length.as_nanos().min(u128::from(u64::MAX)) as u64;
         let desired = (enabled && self.pool.len() > 1).then_some(length_ns);
         if self.excerpt_length_ns != desired {
             self.excerpt_length_ns = desired;
-            self.excerpt_plans.clear();
+            self.excerpt_plans
+                .retain(|path, _| self.explicit_excerpt_lengths.contains_key(path));
         }
     }
 
     pub(crate) fn register_video_duration(&mut self, path: &Path, duration_ns: u64) {
-        let Some(length_ns) = self.excerpt_length_ns else {
+        let Some(length_ns) = self
+            .explicit_excerpt_lengths
+            .get(path)
+            .copied()
+            .or(self.excerpt_length_ns)
+        else {
             return;
         };
         if let Some(plan) = self.excerpt_plans.get_mut(path) {

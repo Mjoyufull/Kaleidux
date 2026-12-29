@@ -179,6 +179,7 @@ pub enum CudaMapGuard {
     Gstreamer {
         buffer: gstreamer::Buffer,
         map: gstreamer::ffi::GstMapInfo,
+        single_memory: bool,
     },
     Native(Arc<NativeCudaFrame>),
 }
@@ -198,10 +199,19 @@ impl CudaMapGuard {
 
 impl Drop for CudaMapGuard {
     fn drop(&mut self) {
-        if let Self::Gstreamer { buffer, map } = self {
+        if let Self::Gstreamer {
+            map,
+            buffer,
+            single_memory,
+        } = self
+        {
             // SAFETY: each successful map is unmapped once while its buffer is live.
             unsafe {
-                gstreamer::ffi::gst_buffer_unmap(buffer.as_ptr() as *mut _, map);
+                if *single_memory {
+                    gstreamer::ffi::gst_memory_unmap(map.memory, map);
+                } else {
+                    gstreamer::ffi::gst_buffer_unmap(buffer.as_mut_ptr(), map);
+                }
             }
         }
     }
@@ -216,21 +226,28 @@ pub fn map_frame_cuda(frame: &VideoFrame) -> Option<CudaMapGuard> {
             .map(CudaMapGuard::Native);
     }
     let buffer = frame.storage.gstreamer_buffer()?;
-    // SAFETY: GstMapInfo is initialized by gst_buffer_map; the guard owns buffer.
+    // Do not ask GstBuffer to merge or replace memories on each render. The
+    // zero-copy layout describes one packed NV12 device allocation.
+    let single_memory = buffer.n_memory() == 1;
+    // SAFETY: the retained buffer owns this memory throughout the map.
     unsafe {
         let mut map = std::mem::zeroed::<gstreamer::ffi::GstMapInfo>();
         let flags = gstreamer::ffi::GST_MAP_READ | (1 << 17); // GST_MAP_CUDA
-        if gstreamer::ffi::gst_buffer_map(buffer.as_ptr() as *mut _, &mut map, flags) == 0 {
+        let mapped = if single_memory {
+            let memory = buffer.peek_memory(0).as_ptr() as *mut gstreamer::ffi::GstMemory;
+            gstreamer::ffi::gst_memory_map(memory, &mut map, flags)
+        } else {
+            gstreamer::ffi::gst_buffer_map(buffer.as_mut_ptr(), &mut map, flags)
+        };
+        if mapped == 0 {
             error!("[CUDA] CUDA buffer map failed");
             return None;
         }
-        if map.data.is_null() {
-            gstreamer::ffi::gst_buffer_unmap(buffer.as_ptr() as *mut _, &mut map);
-            return None;
-        }
-        Some(CudaMapGuard::Gstreamer {
+        let guard = CudaMapGuard::Gstreamer {
             buffer: buffer.clone(),
             map,
-        })
+            single_memory,
+        };
+        (!map.data.is_null() && map.size >= frame.storage.byte_len()).then_some(guard)
     }
 }

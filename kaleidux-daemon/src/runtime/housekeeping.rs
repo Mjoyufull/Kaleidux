@@ -106,12 +106,14 @@ impl MainLoopContext {
                 let active_appsink_video_players = appsink_queue_players;
                 let mut retained = renderer::RetainedTextureFootprint::default();
                 let mut per_renderer = Vec::new();
+                let mut seen = std::collections::HashSet::new();
                 let to_mb = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
                 for (name, r) in &self.renderers {
                     let fp = r.retained_texture_footprint();
+                    let unique = r.unique_texture_footprint(&mut seen);
                     retained.current_bytes =
-                        retained.current_bytes.saturating_add(fp.current_bytes);
-                    retained.prev_bytes = retained.prev_bytes.saturating_add(fp.prev_bytes);
+                        retained.current_bytes.saturating_add(unique.current_bytes);
+                    retained.prev_bytes = retained.prev_bytes.saturating_add(unique.prev_bytes);
                     retained.composition_bytes = retained
                         .composition_bytes
                         .saturating_add(fp.composition_bytes);

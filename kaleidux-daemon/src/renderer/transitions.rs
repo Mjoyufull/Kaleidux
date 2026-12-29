@@ -239,7 +239,7 @@ impl super::Renderer {
 
         if let Some(curr) = self.current_texture.take() {
             if let Some((w, h)) = self.current_texture_size.take() {
-                self.ctx.return_texture_to_pool(curr, w, h);
+                self.ctx.return_shared_texture_to_pool(curr, w, h);
             }
         }
 
@@ -247,7 +247,7 @@ impl super::Renderer {
         self.current_external_view = None;
         let external = self.current_external_frame.take();
         self.drop_external_frame(external);
-        self.current_texture = Some(composition_texture);
+        self.current_texture = Some(std::sync::Arc::new(composition_texture));
         self.current_texture_view = Some(composition_view);
         self.current_texture_size = Some((self.config.width.max(1), self.config.height.max(1)));
         self.current_span_source = false;

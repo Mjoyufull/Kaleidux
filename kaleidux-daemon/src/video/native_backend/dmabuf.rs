@@ -156,10 +156,13 @@ impl NativeSurfaceExporter {
             layout
         };
 
-        // Vulkan copies from the two compatible single-plane formats preserve
-        // the P010 bit pattern. A combined multi-plane P010 export requires
-        // its own view/conversion path and is left to hardware transfer.
-        if p010 && !p010_separate_planes(&layout.planes) {
+        // The transfer path requires separate R16/GR1616 planes. Sampling
+        // can instead use the 10-bit views of a single multi-plane image.
+        let combined_sampling = p010
+            && layout.planes[0].layer_index == layout.planes[1].layer_index
+            && layout.planes[0].drm_fourcc == u32::from_le_bytes(*b"P010")
+            && std::env::var_os("KLD_VULKAN_SAMPLE_DMABUF").is_some_and(|v| v == "1");
+        if p010 && !combined_sampling && !p010_separate_planes(&layout.planes) {
             return Err((
                 anyhow::anyhow!("P010 export lacks separate R16/GR1616 planes"),
                 decoded,
@@ -235,11 +238,13 @@ fn map_surface_layout(
     api: NativeDecoderApi,
     p010: bool,
 ) -> anyhow::Result<CachedSurfaceLayout> {
-    if api == NativeDecoderApi::Vaapi && !p010 {
-        match export_vaapi_composed_layout(decoded) {
+    if api == NativeDecoderApi::Vaapi
+        && (!p010 || crate::video::vaapi_layout::prefer_combined_p010())
+    {
+        match export_vaapi_composed_layout(decoded, p010) {
             Ok(layout) => return Ok(layout),
             Err(error) => warn!(
-                "[NATIVE-PATH] VAAPI composed NV12 export unavailable ({error:#}); retaining separate-layer Vulkan copy fallback"
+                "[NATIVE-PATH] VAAPI composed export unavailable ({error:#}); using separate planes"
             ),
         }
     }
@@ -252,7 +257,11 @@ struct VaapiDeviceContext {
     _driver_quirks: u32,
 }
 
-fn export_vaapi_composed_layout(decoded: &Video) -> anyhow::Result<CachedSurfaceLayout> {
+fn export_vaapi_composed_layout(
+    decoded: &Video,
+    p010: bool,
+) -> anyhow::Result<CachedSurfaceLayout> {
+    use crate::video::vaapi_layout::ExportFormat;
     let (display, surface_id) = vaapi_display_and_surface(decoded)?;
     // SAFETY: the decoded frame remains alive and synchronized for export.
     unsafe {
@@ -260,7 +269,11 @@ fn export_vaapi_composed_layout(decoded: &Video) -> anyhow::Result<CachedSurface
             libva_sys::vaExportSurfaceHandle,
             display,
             surface_id,
-            crate::video::vaapi_layout::ExportFormat::Nv12Composed,
+            if p010 {
+                ExportFormat::P010Composed
+            } else {
+                ExportFormat::Nv12Composed
+            },
             None,
         )
     }

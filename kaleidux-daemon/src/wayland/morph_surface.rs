@@ -278,13 +278,17 @@ impl WaylandBackend {
             MorphSurfaceLayer::Top => Layer::Top,
             MorphSurfaceLayer::Overlay => Layer::Overlay,
         };
-        let role = self.layer_shell.create_layer_surface(
-            qh,
-            self.compositor.create_surface(qh),
-            layer,
-            Some("kaleidux-morph"),
-            Some(&output),
-        );
+        let role = self
+            .layer_shell
+            .as_ref()
+            .context("Independent morph surfaces require layer-shell")?
+            .create_layer_surface(
+                qh,
+                self.compositor.create_surface(qh),
+                layer,
+                Some("kaleidux-morph"),
+                Some(&output),
+            );
         let keyboard =
             spec.keyboard && matches!(role.kind(), SurfaceKind::Wlr(proxy) if proxy.version() >= 4);
         if keyboard {
@@ -293,7 +297,7 @@ impl WaylandBackend {
             tracing::warn!("[MORPH-SURFACE] Keyboard focus requires layer-shell version 4");
         }
         let swapchain = renderer.ctx.instance.create_surface(RawHandleSurface {
-            layer_surface: role.clone(),
+            layer_surface: super::WallpaperSurface::Layer(role.clone()),
             display_ptr: conn.backend().display_ptr().cast(),
         })?;
         let caps = swapchain.get_capabilities(&renderer.ctx.adapter);

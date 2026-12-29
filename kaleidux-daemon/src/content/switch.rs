@@ -441,6 +441,8 @@ pub(crate) fn switch_wallpaper_content(
                             .send(LoadedImage {
                                 name: name_clone.clone(),
                                 session_id: image_session_id,
+                                shared_digest: shared_image_target
+                                    .map(|_| *blake3::hash(&payload.data).as_bytes()),
                                 data: Some(payload.data),
                                 width: payload.width,
                                 height: payload.height,
@@ -599,6 +601,7 @@ async fn report_image_failure(
             name,
             session_id,
             data: None,
+            shared_digest: None,
             width: 0,
             height: 0,
             profile: None,

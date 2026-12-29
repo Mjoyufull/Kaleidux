@@ -100,16 +100,19 @@ impl super::Renderer {
             return;
         }
 
-        let direct_yuv = matches!(
-            frame.format,
-            crate::video::VideoFrameFormat::Nv12 { .. }
-                | crate::video::VideoFrameFormat::P010 { .. }
-                | crate::video::VideoFrameFormat::I420 { .. }
-                | crate::video::VideoFrameFormat::CudaNv12 { .. }
-                | crate::video::VideoFrameFormat::DmaBufNv12 { .. }
-                | crate::video::VideoFrameFormat::NativeDmaBufNv12 { .. }
-                | crate::video::VideoFrameFormat::NativeDmaBufP010 { .. }
-        ) && !self.transition_active
+        let sample_external = self.sample_external_plane(frame);
+        let direct_yuv = !sample_external
+            && matches!(
+                frame.format,
+                crate::video::VideoFrameFormat::Nv12 { .. }
+                    | crate::video::VideoFrameFormat::P010 { .. }
+                    | crate::video::VideoFrameFormat::I420 { .. }
+                    | crate::video::VideoFrameFormat::CudaNv12 { .. }
+                    | crate::video::VideoFrameFormat::DmaBufNv12 { .. }
+                    | crate::video::VideoFrameFormat::NativeDmaBufNv12 { .. }
+                    | crate::video::VideoFrameFormat::NativeDmaBufP010 { .. }
+            )
+            && !self.transition_active
             && !self.has_previous_texture();
 
         // Transitions and RGB inputs need an RGBA texture. Steady CPU YUV is
@@ -119,6 +122,8 @@ impl super::Renderer {
                 Some(curr) => {
                     self.current_texture_size != Some((presentation_width, presentation_height))
                         || curr.mip_level_count() > 1
+                        || std::sync::Arc::strong_count(curr) > 1
+                        || std::sync::Arc::weak_count(curr) > 0
                 }
                 None => true,
             };
@@ -126,7 +131,7 @@ impl super::Renderer {
         let mut texture = if direct_yuv {
             if let Some(curr) = self.current_texture.take() {
                 if let Some((w, h)) = self.current_texture_size.take() {
-                    self.ctx.return_texture_to_pool(curr, w, h);
+                    self.ctx.return_shared_texture_to_pool(curr, w, h);
                 }
             }
             self.current_texture_view = None;
@@ -140,24 +145,24 @@ impl super::Renderer {
                         if let Some((w, h)) = self.current_texture_size {
                             replaced_texture = Some((curr, w, h));
                         }
-                        self.ctx.get_texture_from_pool(
+                        std::sync::Arc::new(self.ctx.get_texture_from_pool(
                             presentation_width,
                             presentation_height,
                             wgpu::TextureUsages::TEXTURE_BINDING
                                 | wgpu::TextureUsages::COPY_DST
                                 | wgpu::TextureUsages::RENDER_ATTACHMENT,
                             self.metrics.as_deref(),
-                        )
+                        ))
                     }
                 }
-                _ => self.ctx.get_texture_from_pool(
+                _ => std::sync::Arc::new(self.ctx.get_texture_from_pool(
                     presentation_width,
                     presentation_height,
                     wgpu::TextureUsages::TEXTURE_BINDING
                         | wgpu::TextureUsages::COPY_DST
                         | wgpu::TextureUsages::RENDER_ATTACHMENT,
                     self.metrics.as_deref(),
-                ),
+                )),
             })
         };
         {
@@ -171,13 +176,11 @@ impl super::Renderer {
                 crate::video::VideoFrameFormat::CudaNv12 { .. } => "CUDA zero-copy NV12",
                 crate::video::VideoFrameFormat::DmaBufNv12 { .. } => "DMA-BUF zero-copy NV12",
                 crate::video::VideoFrameFormat::NativeDmaBufNv12 { .. } => {
-                    "native cached DMA-BUF NV12 single-GPU-copy"
+                    "native cached DMA-BUF NV12"
                 }
                 crate::video::VideoFrameFormat::Nv12 { .. } => "NV12 CPU upload",
                 crate::video::VideoFrameFormat::P010 { .. } => "P010 10-bit CPU upload",
-                crate::video::VideoFrameFormat::NativeDmaBufP010 { .. } => {
-                    "cached DMA-BUF P010 single-GPU-copy"
-                }
+                crate::video::VideoFrameFormat::NativeDmaBufP010 { .. } => "cached DMA-BUF P010",
                 crate::video::VideoFrameFormat::I420 { .. } => "I420 CPU upload",
                 crate::video::VideoFrameFormat::Rgba => "RGBA CPU upload (legacy)",
                 crate::video::VideoFrameFormat::GlExternalRgba { .. } => {
@@ -259,7 +262,7 @@ impl super::Renderer {
                 uv_stride,
             } => self.upload_frame_nv12(
                 frame,
-                texture.as_ref(),
+                texture.as_deref(),
                 source_width,
                 source_height,
                 *y_stride,
@@ -272,7 +275,7 @@ impl super::Renderer {
                 uv_stride,
             } => self.upload_frame_p010(
                 frame,
-                texture.as_ref(),
+                texture.as_deref(),
                 source_width,
                 source_height,
                 *y_stride,
@@ -287,7 +290,7 @@ impl super::Renderer {
                 v_stride,
             } => self.upload_frame_i420(
                 frame,
-                texture.as_ref(),
+                texture.as_deref(),
                 source_width,
                 source_height,
                 *y_stride,
@@ -298,7 +301,7 @@ impl super::Renderer {
             ),
             crate::video::VideoFrameFormat::Rgba => self.upload_frame_rgba(
                 frame,
-                texture.as_ref().expect("RGBA path allocates a texture"),
+                texture.as_deref().expect("RGBA path allocates a texture"),
                 source_width,
                 source_height,
             ),
@@ -308,7 +311,7 @@ impl super::Renderer {
             crate::video::VideoFrameFormat::DmaBufNv12 { frame: dmabuf } => {
                 let uploaded = self.upload_frame_native_dmabuf(
                     frame,
-                    texture.as_ref(),
+                    texture.as_deref(),
                     source_width,
                     source_height,
                     dmabuf,
@@ -332,7 +335,7 @@ impl super::Renderer {
                 };
                 let uploaded = self.upload_frame_native_dmabuf(
                     frame,
-                    texture.as_ref(),
+                    texture.as_deref(),
                     source_width,
                     source_height,
                     native_dmabuf,
@@ -350,7 +353,7 @@ impl super::Renderer {
             } => {
                 if !self.upload_frame_cuda_nv12(
                     frame,
-                    texture.as_ref(),
+                    texture.as_deref(),
                     source_width,
                     source_height,
                     *y_stride,
@@ -367,7 +370,7 @@ impl super::Renderer {
                         );
                         self.upload_frame_nv12(
                             frame,
-                            texture.as_ref(),
+                            texture.as_deref(),
                             source_width,
                             source_height,
                             *y_stride,
@@ -391,7 +394,7 @@ impl super::Renderer {
             self.release_cuda_cache();
             if let Some(failed_texture) = texture.take() {
                 if needs_new_texture {
-                    self.ctx.return_texture_to_pool(
+                    self.ctx.return_shared_texture_to_pool(
                         failed_texture,
                         presentation_width,
                         presentation_height,
@@ -411,13 +414,17 @@ impl super::Renderer {
         }
 
         if let Some((previous, width, height)) = replaced_texture.take() {
-            self.ctx.return_texture_to_pool(previous, width, height);
+            self.ctx
+                .return_shared_texture_to_pool(previous, width, height);
         }
 
         if self.active_yuv_source.is_some() && !self.transition_active {
             if let Some(texture) = texture.take() {
-                self.ctx
-                    .return_texture_to_pool(texture, presentation_width, presentation_height);
+                self.ctx.return_shared_texture_to_pool(
+                    texture,
+                    presentation_width,
+                    presentation_height,
+                );
             }
             self.current_texture_view = None;
             self.current_texture_size = None;

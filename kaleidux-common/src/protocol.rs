@@ -6,6 +6,8 @@ pub struct KEntry {
     pub path: String,
     pub multiplier: f32,
     pub count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -31,6 +33,8 @@ pub enum Request {
     WindowWatch,
     #[serde(rename = "query_outputs")]
     QueryOutputs,
+    #[serde(rename = "switch")]
+    Switch { outputs: Vec<String> },
     #[serde(rename = "next")]
     Next { output: Option<String> },
     #[serde(rename = "jump")]
@@ -56,6 +60,12 @@ pub enum Request {
     Set {
         path: String,
         output: Option<String>,
+    },
+    #[serde(rename = "set_sequence")]
+    SetSequence {
+        path: String,
+        output: Option<String>,
+        seconds: u64,
     },
     /// Switch to media with a one-shot reveal map prepared outside the display loop.
     #[serde(rename = "set_reveal")]
@@ -87,6 +97,17 @@ pub enum Request {
     },
     #[serde(rename = "unlove")]
     Unlove { path: String },
+    #[serde(rename = "pregame")]
+    Pregame {
+        palette_seconds: Option<u8>,
+        depth_tool: Option<String>,
+    },
+    #[serde(rename = "rate")]
+    Rate {
+        path: Option<String>,
+        output: Option<String>,
+        multiplier: f32,
+    },
     #[serde(rename = "loveitlist")]
     LoveitList,
     #[serde(rename = "pause")]

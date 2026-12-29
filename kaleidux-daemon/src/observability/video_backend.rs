@@ -33,6 +33,9 @@ pub enum VideoBackendMetricKind {
     CudaBlockingSync,
     CudaFinalYuvSample,
     CpuFinalYuvSample,
+    NativeExternalSample,
+    AppsinkExternalSample,
+    CudaAsyncHandoff,
 }
 
 impl VideoBackendMetricKind {
@@ -71,6 +74,9 @@ impl VideoBackendMetricKind {
             Self::CudaBlockingSync => 30,
             Self::CudaFinalYuvSample => 31,
             Self::CpuFinalYuvSample => 32,
+            Self::NativeExternalSample => 33,
+            Self::AppsinkExternalSample => 34,
+            Self::CudaAsyncHandoff => 35,
         }
     }
 
@@ -109,11 +115,14 @@ impl VideoBackendMetricKind {
             Self::CudaBlockingSync => "cuda_blocking_sync",
             Self::CudaFinalYuvSample => "cuda_final_yuv_sample",
             Self::CpuFinalYuvSample => "cpu_final_yuv_sample",
+            Self::NativeExternalSample => "native_external_sample",
+            Self::AppsinkExternalSample => "appsink_external_sample",
+            Self::CudaAsyncHandoff => "cuda_async_handoff",
         }
     }
 }
 
-pub const VIDEO_BACKEND_METRIC_KIND_COUNT: usize = 33;
+pub const VIDEO_BACKEND_METRIC_KIND_COUNT: usize = 36;
 pub const VIDEO_BACKEND_METRIC_KINDS: [VideoBackendMetricKind; VIDEO_BACKEND_METRIC_KIND_COUNT] = [
     VideoBackendMetricKind::AppsinkSession,
     VideoBackendMetricKind::AppsinkCallback,
@@ -148,4 +157,7 @@ pub const VIDEO_BACKEND_METRIC_KINDS: [VideoBackendMetricKind; VIDEO_BACKEND_MET
     VideoBackendMetricKind::CudaBlockingSync,
     VideoBackendMetricKind::CudaFinalYuvSample,
     VideoBackendMetricKind::CpuFinalYuvSample,
+    VideoBackendMetricKind::NativeExternalSample,
+    VideoBackendMetricKind::AppsinkExternalSample,
+    VideoBackendMetricKind::CudaAsyncHandoff,
 ];

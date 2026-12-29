@@ -38,17 +38,21 @@ impl NativeDmaBufInterop {
         descriptor: &NativeDmaBufFrame,
         width: u32,
         height: u32,
+        sampled: bool,
     ) -> anyhow::Result<CachedSource> {
         let imported = import::import_source(
             &self.device,
+            &self.physical,
             &self.external_memory_fd,
             descriptor,
             width,
             height,
+            sampled,
         )?;
         let (command_buffer, fence, acquire_semaphore, producer_semaphore) =
             self.allocate_copy_handles()?;
         Ok(CachedSource {
+            sampled: None,
             imported,
             last_used: self.source_sequence,
             staging_destinations: None,

@@ -155,6 +155,11 @@ impl CudaVulkanTimeline {
 
     pub(super) fn wait_cuda_signal(&self, value: u64) -> anyhow::Result<()> {
         use ash::vk;
+        // SAFETY: the semaphore stays live through this check. A completed
+        // copy can release its producer without entering a blocking wait.
+        if unsafe { self.device.get_semaphore_counter_value(self.semaphore) }? >= value {
+            return Ok(());
+        }
         let values = [value];
         let semaphores = [self.semaphore];
         // Do not put an unbounded external wait on WGPU's only queue. A failed

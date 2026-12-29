@@ -1,0 +1,13 @@
+{
+  "general": { "orthogonalprojection": { "width": 640, "height": 360 } },
+  "objects": [
+    {
+      "id": 1,
+      "image": "models/base.json",
+      "origin": "320 180 0",
+      "size": "640 360",
+      "color": "0.5 0.75 0.25",
+      "effects": [{ "file": "effects/chain.json", "passes": [{ "combos": { "REDUCE": 1 } }] }]
+    }
+  ]
+}

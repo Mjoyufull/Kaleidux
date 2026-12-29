@@ -19,7 +19,7 @@ repository = "https://github.com/Mjoyufull/Kaleidux"
 # Core Graphics & Video
 wgpu = { version = "23.0", default-features = false, features = ["wgsl", "glsl"] }
 wgpu-hal = "23.0"
-naga = { version = "23.0", features = ["glsl-in", "wgsl-out"] }
+naga = { version = "23.0", features = ["glsl-in", "wgsl-out", "spv-out"] }
 gstreamer = "0.23"
 gstreamer-video = { version = "0.23", features = ["v1_24"] }
 gstreamer-app = { version = "0.23", features = ["v1_24"] }

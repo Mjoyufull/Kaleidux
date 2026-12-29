@@ -1,5 +1,7 @@
 //! Prepares bounded Workshop particle emitters for the GPU.
 
+mod path;
+
 use super::workshop::{number, vector};
 use crate::renderer::layer_source::{PreparedLayer, prepare_particle_layer};
 use anyhow::{Context, Result, ensure};
@@ -47,16 +49,44 @@ pub(super) fn emitters(
     object: &Value,
     bitmap: Option<RgbaImage>,
     mask: &[[f64; 2]],
+    path_layer: Option<&Value>,
     canvas: [f64; 2],
 ) -> Result<Vec<PreparedLayer>> {
     let emitters = preset["emitter"]
         .as_array()
         .context("Missing particle emitters")?;
+    let mut force = None;
+    let mut motion = None;
+    for operator in preset["operator"].as_array().into_iter().flatten() {
+        match operator["name"].as_str() {
+            Some("forcepath") => force = Some(operator),
+            Some("movement" | "movementpath") => {
+                motion = Some(operator);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let follows = motion.is_some_and(|operator| operator["name"] == "movementpath");
+    let force = force.filter(|_| motion.is_some() && !follows);
+    let uses_path = follows || force.is_some();
+    let path = if uses_path || emitters.iter().any(|source| source["name"] == "layerpath") {
+        path_layer.and_then(|layer| match path::Curve::load(layer, canvas) {
+            Ok(curve) => Some(curve),
+            Err(error) => {
+                tracing::debug!("[WORKSHOP] Omitted particle path: {error:#}");
+                None
+            }
+        })
+    } else {
+        None
+    };
     let mut sources = emitters
         .iter()
         .filter(|source| {
             (matches!(source["name"].as_str(), Some("sphererandom" | "boxrandom"))
-                || (source["name"] == "layerimage" && !mask.is_empty()))
+                || (source["name"] == "layerimage" && !mask.is_empty())
+                || (source["name"] == "layerpath" && path.is_some()))
                 && (number(&source["rate"]).unwrap_or(8.0) > 0.0
                     || number(&source["instantaneous"]).unwrap_or(0.0) >= 1.0)
         })
@@ -75,8 +105,11 @@ pub(super) fn emitters(
         } else {
             &[]
         };
+        let curve = path
+            .as_ref()
+            .filter(|_| uses_path || source["name"] == "layerpath");
         layers.push(emitter(
-            name, preset, source, object, texture, samples, canvas,
+            name, preset, source, object, texture, samples, canvas, curve, motion, force,
         )?);
     }
     ensure!(
@@ -112,6 +145,9 @@ fn emitter(
     bitmap: Option<RgbaImage>,
     mask: &[[f64; 2]],
     [width, height]: [f64; 2],
+    curve: Option<&path::Curve>,
+    motion: Option<&Value>,
+    force: Option<&Value>,
 ) -> Result<PreparedLayer> {
     let rate = number(&source["rate"]).unwrap_or(8.0).clamp(0.0, 256.0);
     let delay = number(&source["delay"]).unwrap_or(0.0).clamp(0.0, 86400.0);
@@ -170,8 +206,8 @@ fn emitter(
     let velocity = entry(preset, "initializer", "velocityrandom");
     let [vx0, vy0] = vector(&velocity["min"]).unwrap_or([0.0; 2]);
     let [vx1, vy1] = vector(&velocity["max"]).unwrap_or([vx0, vy0]);
-    let movement = entry(preset, "operator", "movement");
-    let moves = !movement.is_null();
+    let movement = motion.unwrap_or(&Value::Null);
+    let moves = movement["name"] == "movement";
     let [gx, gy] = vector(&movement["gravity"]).unwrap_or([0.0; 2]);
     let color = entry(preset, "initializer", "colorrandom");
     let [r0, g0, b0] = particle_color(&color["min"], [1.0; 3]);
@@ -192,6 +228,10 @@ fn emitter(
     let textured = bitmap.is_some();
     let texture = bitmap.unwrap_or_else(|| RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])));
     let shader = include_str!("../shaders/layers/scene-particles.wgsl");
+    let path = curve
+        .map(|curve| curve.shader(source, movement, force))
+        .transpose()?
+        .unwrap_or_default();
     let mut spawn_points = String::new();
     for [x, y] in mask {
         write!(spawn_points, "vec2<f32>({x:.6}, {y:.6}),")?;
@@ -233,7 +273,7 @@ fn emitter(
          const PARTICLE_VELOCITY_MAX: vec2<f32> = vec2<f32>({vx1:.6}, {:.6});\n\
          const PARTICLE_GRAVITY: vec2<f32> = vec2<f32>({gx:.6}, {:.6});\n\
          const PARTICLE_TINT: vec4<f32> = vec4<f32>({r:.6}, {g:.6}, {b:.6}, {alpha:.6});\n\
-         const TEXTURED_PARTICLE: bool = {textured};\n{shader}",
+         const TEXTURED_PARTICLE: bool = {textured};\n{path}\n{shader}",
         x + ox,
         height - (y + oy),
         -sign_y,
@@ -241,6 +281,20 @@ fn emitter(
         -vy1,
         -gy
     );
+    let body = if curve.is_some() {
+        let path = include_str!("../shaders/layers/particle-path.wgsl");
+        let body = body.replace("/* PATH_MOTION */", path);
+        if force.is_some() {
+            body.replace(
+                "/* PATH_FORCE */",
+                include_str!("../shaders/layers/particle-force.wgsl"),
+            )
+        } else {
+            body
+        }
+    } else {
+        body
+    };
     prepare_particle_layer(name.to_owned(), texture, &body, count)
 }
 
@@ -262,5 +316,37 @@ mod tests {
         mask.put_pixel(7, 4, image::Rgba([255; 4]));
         mask.put_pixel(0, 0, image::Rgba([255, 255, 255, 1]));
         assert_eq!(super::mask_samples(&mask), vec![[7.5 / 16.0, 4.5 / 16.0]]);
+    }
+
+    #[test]
+    fn path_emitters_require_a_dependency_and_compile_only_their_own_motion() {
+        let preset = json!({
+            "emitter": [
+                {"name": "layerpath", "rate": 0, "instantaneous": 5, "placement": "sequential",
+                 "sequencecount": 5, "sequenceend": "mirror"},
+                {"name": "boxrandom", "rate": 1}
+            ],
+            "operator": [{"name": "movement"}, {"name": "movementpath"}]
+        });
+        let path = json!({"path": {"points": [
+            {"position": "0 0 0"}, {"position": "40 40 0"}, {"position": "100 0 0"}
+        ]}});
+        let prepare = |path| {
+            super::emitters(
+                "particles",
+                &preset,
+                &json!({}),
+                None,
+                &[],
+                path,
+                [800.0, 600.0],
+            )
+            .unwrap()
+        };
+        let layers = prepare(Some(&path));
+        assert_eq!(layers.len(), 2);
+        assert_eq!(layers[0].particle_count, 5);
+        assert_eq!(layers[1].particle_count, 3);
+        assert_eq!(prepare(None).len(), 1);
     }
 }

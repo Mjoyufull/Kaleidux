@@ -101,6 +101,48 @@ impl MonitorManager {
         Ok(())
     }
 
+    pub(crate) fn sequence_selection(
+        &mut self,
+        path: &str,
+        output: &Option<String>,
+        seconds: u64,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            (1..=86400).contains(&seconds),
+            "Sequence duration must be between 1 and 86400 seconds"
+        );
+        let source = crate::media_source::MediaSource::parse(path)?;
+        let path = match source {
+            crate::media_source::MediaSource::File(local) => local.canonicalize()?,
+            _ => anyhow::bail!("Sequence requires a local video"),
+        };
+        anyhow::ensure!(
+            SmartQueue::get_content_type(&path) == Some(crate::queue::ContentType::Video)
+                && !crate::scene::is_scene(&path)
+                && !crate::video::is_web_path(&path),
+            "Sequence requires a local video"
+        );
+        self.prepare_media_selection(
+            path.to_str()
+                .ok_or_else(|| anyhow::anyhow!("Invalid path"))?,
+            output,
+            Some(false),
+        )?;
+        for target in self.manual_queue_targets(output)? {
+            let queue = match target {
+                ManualQueueTarget::Shared => self.shared_queue.as_mut(),
+                ManualQueueTarget::Group(group) => self.group_queues.get_mut(&group),
+                ManualQueueTarget::Output(name) => self
+                    .outputs
+                    .get_mut(&name)
+                    .and_then(|output| output.queue.as_mut()),
+            }
+            .expect("prepared queue");
+            queue.set_sequence(&path, std::time::Duration::from_secs(seconds));
+        }
+        Ok(())
+    }
+
     pub(super) fn enqueue_manual_selection(
         &mut self,
         targets: Vec<ManualQueueTarget>,

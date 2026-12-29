@@ -1,8 +1,9 @@
+use super::WallpaperSurface;
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
     RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle, WindowHandle,
 };
-use smithay_client_toolkit::shell::{WaylandSurface, wlr_layer::LayerSurface};
+use smithay_client_toolkit::shell::WaylandSurface;
 use std::ptr::NonNull;
 use wayland_client::Proxy;
 
@@ -12,7 +13,7 @@ use wayland_client::Proxy;
 /// interface required by wgpu for creating surfaces. The display_ptr must remain
 /// valid for the lifetime of the Wayland connection.
 pub struct RawHandleSurface {
-    pub layer_surface: LayerSurface,
+    pub layer_surface: WallpaperSurface,
     /// Raw pointer to the Wayland display connection.
     ///
     /// # Safety

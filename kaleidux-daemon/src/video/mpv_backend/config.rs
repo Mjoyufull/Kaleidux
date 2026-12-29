@@ -81,7 +81,11 @@ pub(super) fn hwdec_mode(adapter_vendor: Option<u32>) -> String {
         .unwrap_or_else(|| default_hwdec_mode(adapter_vendor).to_string())
 }
 
-pub(super) fn apply_fast_gpu_options(init: &MpvInitializer) {
+pub(super) fn apply_fast_gpu_options(
+    init: &MpvInitializer,
+    remote: bool,
+    render_size: Option<(u32, u32)>,
+) {
     // Kaleidux owns input, scripting, subtitles, and local-file discovery.
     // Disable mpv subsystems that otherwise create threads or scan adjacent
     // files despite never being used by a wallpaper render context.
@@ -97,12 +101,30 @@ pub(super) fn apply_fast_gpu_options(init: &MpvInitializer) {
     set_optional(init, "cache", false);
     // Local wallpapers do not benefit from mpv's large network-oriented
     // forward/backward packet caches. Keep ordinary playback bounded too.
-    set_optional(init, "demuxer-max-bytes", 32i64 * 1024 * 1024);
-    set_optional(init, "demuxer-max-back-bytes", 4i64 * 1024 * 1024);
-    set_optional(init, "demuxer-readahead-secs", 1.0f64);
+    let max_packet_mib = if remote { 32 } else { 12 };
+    set_optional(init, "demuxer-max-bytes", max_packet_mib * 1024 * 1024i64);
+    set_optional(
+        init,
+        "demuxer-max-back-bytes",
+        if remote { 4i64 * 1024 * 1024 } else { 0i64 },
+    );
+    set_optional(
+        init,
+        "demuxer-readahead-secs",
+        if remote { 1.0f64 } else { 0.35f64 },
+    );
+    set_optional(
+        init,
+        "demuxer-hysteresis-secs",
+        if remote { 0.25f64 } else { 0.1f64 },
+    );
     if crate::media_policy::streamed() {
         set_optional(init, "demuxer-max-bytes", 8i64 * 1024 * 1024);
-        set_optional(init, "demuxer-max-back-bytes", 1024i64 * 1024);
+        set_optional(
+            init,
+            "demuxer-max-back-bytes",
+            if remote { 1024i64 * 1024 } else { 0i64 },
+        );
         set_optional(init, "demuxer-readahead-secs", 0.5f64);
     }
     set_optional(init, "vd-lavc-threads", 1i64);
@@ -111,6 +133,10 @@ pub(super) fn apply_fast_gpu_options(init: &MpvInitializer) {
     // bakes letterboxing into the shared RGBA frame. Kaleidux wallpapers use
     // centered cover-fill semantics, matching the FFmpeg/appsink paths.
     set_optional(init, "panscan", 1.0f64);
+    if let Some((width, height)) = render_size {
+        let anchor = crate::renderer::vertical_cover_anchor(width as f32 / height.max(1) as f32);
+        set_optional(init, "video-align-y", f64::from(anchor * 2.0 - 1.0));
+    }
 
     if mpv_quality_mode().eq_ignore_ascii_case("default") {
         return;

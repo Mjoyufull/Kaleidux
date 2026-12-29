@@ -16,6 +16,7 @@ impl MonitorManager {
         if self.is_paused() || self.power_suspended || self.preview_active {
             return changes;
         }
+        self.sync_queue_preferences();
         match &self.config.global.monitor_behavior {
             MonitorBehavior::Independent => {
                 for (name, orch) in &mut self.outputs {
@@ -33,7 +34,7 @@ impl MonitorManager {
                 if let Some(shared_start) = self.shared_display_start_time {
                     let elapsed = now.saturating_duration_since(shared_start);
                     if let Some(first_orch) = self.outputs.values().next() {
-                        if elapsed >= first_orch.config.duration {
+                        if elapsed >= self.shared_cycle_duration(&first_orch._name) {
                             should_change = true;
                         }
                     }
@@ -41,7 +42,7 @@ impl MonitorManager {
                     // Fallback: check individual times if shared time not set yet
                     if let Some(display_start) = first_orch.display_start_time {
                         let elapsed = now.saturating_duration_since(display_start);
-                        if elapsed >= first_orch.config.duration {
+                        if elapsed >= self.shared_cycle_duration(&first_orch._name) {
                             should_change = true;
                         }
                     } else if let Some(next) = first_orch.next_change {
@@ -102,7 +103,7 @@ impl MonitorManager {
                         let elapsed = now.saturating_duration_since(*group_start);
                         if let Some(first_name) = output_names.first() {
                             if let Some(orch) = self.outputs.get(first_name) {
-                                if elapsed >= orch.config.duration {
+                                if elapsed >= self.shared_cycle_duration(&orch._name) {
                                     should_change = true;
                                 }
                             }
@@ -112,7 +113,7 @@ impl MonitorManager {
                         if let Some(orch) = self.outputs.get(first_name) {
                             if let Some(display_start) = orch.display_start_time {
                                 let elapsed = now.saturating_duration_since(display_start);
-                                if elapsed >= orch.config.duration {
+                                if elapsed >= self.shared_cycle_duration(&orch._name) {
                                     should_change = true;
                                 }
                             } else if let Some(next) = orch.next_change {
@@ -182,6 +183,7 @@ impl MonitorManager {
         output_name: &str,
         excluded: &HashSet<PathBuf>,
     ) -> HashMap<String, (PathBuf, crate::queue::ContentType)> {
+        self.sync_queue_preferences();
         let mut changes = HashMap::new();
         let now = Instant::now();
 

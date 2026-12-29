@@ -74,6 +74,8 @@ pub(crate) async fn initialize_outputs_and_renderers(
             .unwrap_or((1920, 1080));
         crate::observability::privacy::register_output(&name, &description);
         info!("Found output: {} ({})", name, description);
+        ctx.monitor_manager
+            .register_display(super::hotplug::display_profile(&name, &info));
         output_infos.push((name, description, output, output_size));
     }
 
@@ -97,7 +99,7 @@ pub(crate) async fn initialize_outputs_and_renderers(
             output_config.layer.clone().into(),
         )?;
 
-        if should_create_mpv_native_surfaces() {
+        if backend.layer_shell.is_some() && should_create_mpv_native_surfaces() {
             let mpv_surface = backend.create_mpv_video_surface(
                 output,
                 qh,
@@ -223,6 +225,7 @@ pub(crate) async fn initialize_outputs_and_renderers(
                     Ok(join_res) => match join_res {
                         Ok(render_res) => match render_res {
                             Ok(mut r) => {
+                                r.layer_shell = backend.layer_shell.is_some();
                                 if let Some(output_config) =
                                     ctx.monitor_manager.get_output_config(&name)
                                 {

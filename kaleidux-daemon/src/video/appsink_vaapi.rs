@@ -93,14 +93,13 @@ impl VaapiSurfaceExporter {
         // Export the current buffer's real objects each time and let the
         // existing inode-keyed Vulkan cache reuse its imported GPU images.
         // SAFETY: the retained, synchronized buffer owns this producer surface.
-        let exported = unsafe {
-            export_surface_layout(
-                api.export_surface,
-                display,
-                surface,
-                ExportFormat::P010Separate,
-                Some(extent),
-            )
+        let export = |format| unsafe {
+            export_surface_layout(api.export_surface, display, surface, format, Some(extent))
+        };
+        let exported = if super::vaapi_layout::prefer_combined_p010() {
+            export(ExportFormat::P010Composed).or_else(|_| export(ExportFormat::P010Separate))
+        } else {
+            export(ExportFormat::P010Separate)
         };
         let layout = match exported {
             Ok(layout) => layout,

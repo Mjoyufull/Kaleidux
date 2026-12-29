@@ -79,19 +79,23 @@ fn layer(uv: vec2<f32>) -> vec4<f32> {
     let wave = sin(uv.x * 11.0 + uv.y * 7.0 + entry * 5.0)
         + 0.45 * sin(uv.x * 19.0 - uv.y * 8.0 - entry * 3.0);
     distance += wave * min(2.7, short_edge * 0.075) * (0.43 + entry);
-    let mask = 1.0 - smoothstep(-1.12, 1.12, distance);
     let upper = 1.0 - uv.y;
-    let bevel = exp(-max(-distance, 0.0) * 0.32);
-    let rim = exp(-abs(distance + 1.2) * 0.66);
+    // Keep the contour fixed. The lower edge catches a wider, uneven bloom
+    // through the glass, while the top catches a narrow reflection.
+    let cloud = exp(-pow(length((uv - vec2<f32>(0.25 + wave * 0.043, 0.38))
+        * vec2<f32>(1.5, 2.2)), 2.0) * 1.6);
+    let diffusion = clamp(uv.y * (0.64 + 0.22 * wave) + cloud * 0.27, 0.0, 1.0);
+    let softness = 1.12 + min(short_edge * 0.12, 4.0) * diffusion;
+    let mask = 1.0 - smoothstep(-softness, softness, distance);
+    let bevel = exp(-max(-distance, 0.0) * mix(0.34, 0.15, diffusion));
+    let rim = exp(-abs(distance + 1.2) * mix(0.66, 0.24, diffusion));
     let key = exp(-length((uv - vec2<f32>(0.22, 0.03)) * vec2<f32>(1.4, 3.5)) * 3.5);
     let bounce = pow(uv.y, 4.0) * (0.45 + uv.x * 0.55);
     let light = clamp(bevel * (0.18 + 0.27 * upper) + key * 0.28 + rim * (0.25 + 0.28 * upper), 0.0, 1.0);
     let tint = mix(vec3<f32>(0.018, 0.029, 0.055), vec3<f32>(0.066, 0.126, 0.182), upper);
     let material = (tint + bounce * vec3<f32>(0.045, 0.026, 0.069)) * GLASS_TINT.rgb;
     let glass = mix(material, vec3<f32>(0.75, 0.91, 1.0), light);
-    let cloud = exp(-pow(length((uv - vec2<f32>(0.25 + wave * 0.043, 0.38))
-        * vec2<f32>(1.5, 2.2)), 2.0) * 1.6);
-    let alpha = select(0.28 + cloud * 0.15, 0.12 + cloud * 0.16, button);
+    let alpha = select(0.23 + cloud * 0.20, 0.10 + cloud * 0.18, button);
     var colour = vec4<f32>(glass, mask * min(0.98, alpha + rim * (0.14 + key * 0.15)) * GLASS_TINT.a);
     if button {
         let glint = (uv - vec2<f32>(0.28, 0.24)) * vec2<f32>(1.2, 1.8);

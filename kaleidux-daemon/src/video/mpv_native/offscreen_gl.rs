@@ -59,6 +59,7 @@ pub(super) struct ComposedGlRenderContext {
     sync_policy: GlSyncPolicy,
     slots: Vec<SharedGlSlot>,
     next_slot: usize,
+    spare_idle_frames: u32,
     width: i32,
     height: i32,
     // Kept alive for the whole lifetime of the mpv render context: mpv only
@@ -172,6 +173,7 @@ impl ComposedGlRenderContext {
             sync_policy: GlSyncPolicy::from_env(),
             slots: vec![first_slot],
             next_slot: 0,
+            spare_idle_frames: 0,
             width,
             height,
             drm_render_fd,
@@ -220,6 +222,7 @@ impl ComposedGlRenderContext {
             self.skip_frame()?;
             return Ok(None);
         }
+        self.release_idle_spare();
         let slot_index = match self.find_available_slot() {
             Some(index) => index,
             // One slot can remain leased as the current wallpaper. Allocate
@@ -296,9 +299,33 @@ impl ComposedGlRenderContext {
         }))
     }
 
+    fn release_idle_spare(&mut self) {
+        if self.slots.len() < MAX_SHARED_GL_SLOTS {
+            return;
+        }
+        // A transition may pin an older frame. Keep the extra slot until
+        // the two regular slots have covered a full stretch of playback.
+        if self.slots[2].busy.load(Ordering::Acquire)
+            || self.slots[..2]
+                .iter()
+                .all(|slot| slot.busy.load(Ordering::Acquire))
+        {
+            self.spare_idle_frames = 0;
+            return;
+        }
+        self.spare_idle_frames += 1;
+        if self.spare_idle_frames >= 120 {
+            self.slots.pop();
+            self.next_slot %= self.slots.len();
+            self.spare_idle_frames = 0;
+        }
+    }
+
     fn find_available_slot(&self) -> Option<usize> {
-        (0..self.slots.len())
-            .map(|offset| (self.next_slot + offset) % self.slots.len())
+        let regular = self.slots.len().min(2);
+        (0..regular)
+            .map(|offset| (self.next_slot + offset) % regular)
+            .chain(regular..self.slots.len())
             .find(|index| !self.slots[*index].busy.load(Ordering::Acquire))
     }
 

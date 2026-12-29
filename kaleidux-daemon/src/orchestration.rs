@@ -186,6 +186,8 @@ pub struct GlobalConfig {
     pub love_heart_position: Option<[f32; 2]>,
     pub love_heart_animate_on_show: Option<bool>,
     #[serde(default)]
+    pub(crate) loveit: crate::cache::taste::TastePolicy,
+    #[serde(default)]
     pub desktop_audio: bool,
     pub(crate) battery: Option<crate::runtime::battery::BatteryPolicy>,
     pub desktop_audio_source: Option<String>,
@@ -267,6 +269,7 @@ impl Default for GlobalConfig {
             love_heart: None,
             love_heart_position: None,
             love_heart_animate_on_show: None,
+            loveit: Default::default(),
             desktop_audio: false,
             battery: None,
             desktop_audio_source: None,
@@ -410,6 +413,7 @@ impl Config {
             GlobalConfig::default()
         };
 
+        global.loveit.validate()?;
         for rule in &mut global.layer_rules {
             if let Ok(relative) = rule.path.strip_prefix("~")
                 && let Some(home) = dirs::home_dir()

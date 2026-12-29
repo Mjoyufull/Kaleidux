@@ -24,6 +24,7 @@ mod power;
 pub(crate) mod preview;
 mod schedule;
 mod shared_join;
+mod taste;
 
 pub use output::OutputOrchestrator;
 use output::{content_load_timeout, independent_phase_offset};
@@ -75,6 +76,11 @@ impl MonitorManager {
 
     pub fn remove_output(&mut self, name: &str) {
         self.outputs.remove(name);
+        if self.cache.taste.write().displays.remove(name).is_some() {
+            self.cache
+                .rating_revision
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
+        }
         self.shared_join_retries.remove(name);
         self.output_power_paused.remove(name);
         self.cancel_output_queue(name);
@@ -144,14 +150,6 @@ impl MonitorManager {
         self.love_file(path, 1.0)
     }
 
-    pub(crate) fn is_loved(&self, path: &std::path::Path) -> bool {
-        self.cache
-            .get_file_stats(path)
-            .ok()
-            .flatten()
-            .is_some_and(|stats| stats.love_multiplier > 1.0)
-    }
-
     pub(crate) fn love_heart_position(&self) -> Option<[f32; 2]> {
         let global = &self.config.global;
         let position = global.love_heart_position.unwrap_or([0.91, 0.88]);
@@ -197,13 +195,31 @@ impl MonitorManager {
                 }
             }
         }
-        list.into_iter()
+        let mut entries: Vec<_> = list
+            .into_iter()
             .map(|(path, (multiplier, count))| KEntry {
                 path,
                 multiplier,
                 count,
+                output: None,
             })
-            .collect()
+            .collect();
+        let taste = self.cache.taste.read();
+        for (path, record) in &taste.records {
+            for (display, multiplier) in &record.ratings {
+                if *multiplier == 1.0 {
+                    continue;
+                }
+                entries.push(KEntry {
+                    path: path.to_string_lossy().into_owned(),
+                    multiplier: *multiplier,
+                    count: record.manual_count,
+                    output: Some(display.name.clone()),
+                });
+            }
+        }
+        entries.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.output.cmp(&b.output)));
+        entries
     }
 
     pub fn get_output_config(&self, name: &str) -> Option<&OutputConfig> {

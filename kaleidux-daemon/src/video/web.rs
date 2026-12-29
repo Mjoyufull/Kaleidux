@@ -38,10 +38,21 @@ mod helper {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    struct Browser(Child);
+    struct Browser(Child, bool);
 
     impl Drop for Browser {
         fn drop(&mut self) {
+            if self.1 {
+                // Closing the request pipe lets the scene flush localStorage.
+                let deadline = Instant::now() + Duration::from_millis(500);
+                while Instant::now() < deadline {
+                    match self.0.try_wait() {
+                        Ok(Some(_)) => return,
+                        Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+                        Err(_) => break,
+                    }
+                }
+            }
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
@@ -104,6 +115,7 @@ mod helper {
                 .stdout(Stdio::piped())
                 .spawn()
                 .context(context)?,
+            workshop,
         );
         let mut input = browser
             .0

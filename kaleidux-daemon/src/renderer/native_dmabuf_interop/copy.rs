@@ -350,7 +350,7 @@ fn nv12_plane_range() -> vk::ImageSubresourceRange {
         .layer_count(1)
 }
 
-fn color_range() -> vk::ImageSubresourceRange {
+pub(super) fn color_range() -> vk::ImageSubresourceRange {
     vk::ImageSubresourceRange::default()
         .aspect_mask(vk::ImageAspectFlags::COLOR)
         .base_mip_level(0)
@@ -359,8 +359,8 @@ fn color_range() -> vk::ImageSubresourceRange {
         .layer_count(1)
 }
 
-fn full_layer_range(layer: &ImportedLayer) -> vk::ImageSubresourceRange {
-    let aspect = if layer.format == vk::Format::G8_B8R8_2PLANE_420_UNORM && layer.plane_count == 2 {
+pub(super) fn full_layer_range(layer: &ImportedLayer) -> vk::ImageSubresourceRange {
+    let aspect = if layer.plane_count == 2 && layer.memories.len() > 1 {
         vk::ImageAspectFlags::PLANE_0 | vk::ImageAspectFlags::PLANE_1
     } else {
         vk::ImageAspectFlags::COLOR

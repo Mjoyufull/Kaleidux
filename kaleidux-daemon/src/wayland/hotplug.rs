@@ -121,6 +121,40 @@ fn output_size(info: &smithay_client_toolkit::output::OutputInfo) -> (u32, u32) 
         .unwrap_or((1920, 1080))
 }
 
+pub(super) fn display_profile(
+    name: &str,
+    info: &smithay_client_toolkit::output::OutputInfo,
+) -> crate::cache::taste::DisplayProfile {
+    let (mut width, mut height) = info
+        .modes
+        .iter()
+        .find(|mode| mode.current)
+        .map(|mode| {
+            (
+                mode.dimensions.0.max(1) as u32,
+                mode.dimensions.1.max(1) as u32,
+            )
+        })
+        .unwrap_or_else(|| output_size(info));
+    let (mm_width, mm_height) = info.physical_size;
+    let ppi = (mm_width > 0 && mm_height > 0).then(|| {
+        (width as f32).hypot(height as f32) / (mm_width as f32).hypot(mm_height as f32) * 25.4
+    });
+    use wl_output::Transform;
+    if matches!(
+        info.transform,
+        Transform::_90 | Transform::_270 | Transform::Flipped90 | Transform::Flipped270
+    ) {
+        std::mem::swap(&mut width, &mut height);
+    }
+    crate::cache::taste::DisplayProfile {
+        name: name.to_owned(),
+        width,
+        height,
+        ppi,
+    }
+}
+
 fn live_outputs(backend: &WaylandBackend) -> HashMap<String, LiveOutput> {
     backend
         .output_state
@@ -244,7 +278,7 @@ async fn add_output(
     };
 
     let display_ptr = conn.backend().display_ptr() as *mut std::ffi::c_void;
-    if startup::should_create_mpv_native_surfaces() {
+    if backend.layer_shell.is_some() && startup::should_create_mpv_native_surfaces() {
         match backend.create_mpv_video_surface(
             &output.proxy,
             qh,
@@ -398,6 +432,7 @@ pub(crate) async fn drain_pending_renderer_adds(
             wgpu_ctx,
         } = initialized;
         retry.record_success(&name);
+        renderer.layer_shell = backend.layer_shell.is_some();
         if ctx.wgpu_ctx.is_none() {
             ctx.wgpu_ctx = Some(wgpu_ctx.clone());
             backend.outputs_changed = true;
@@ -450,6 +485,12 @@ pub(crate) async fn reconcile_outputs(
     let mut live = live_outputs(backend);
     let live_names = live.keys().cloned().collect::<HashSet<_>>();
     retry.retain_outputs(&live_names);
+    for (name, output) in &live {
+        if let Some(info) = backend.output_state.info(&output.proxy) {
+            ctx.monitor_manager
+                .register_display(display_profile(name, &info));
+        }
+    }
     let mut topology_touched = false;
     for name in std::mem::take(&mut backend.closed_outputs) {
         if ctx.renderers.contains_key(&name) || pending.contains_key(&name) {

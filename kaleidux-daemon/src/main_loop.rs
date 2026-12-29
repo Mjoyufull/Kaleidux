@@ -72,6 +72,7 @@ pub struct LoadedImage {
     pub name: String,
     pub session_id: u64,
     pub data: Option<Arc<[u8]>>,
+    pub(crate) shared_digest: Option<[u8; 32]>,
     pub width: u32,
     pub height: u32,
     pub profile: Option<ImageLoadProfile>,
@@ -132,6 +133,8 @@ pub(crate) struct CommandContext<'a> {
 /// Shared state for both Wayland and X11 main loops.
 pub struct MainLoopContext {
     pub(crate) preview: Option<crate::runtime::preview::PreviewState>,
+    pub(crate) love_revision: u64,
+    pub(crate) love_menus: HashMap<String, crate::runtime::love_menu::LoveMenu>,
     pub(crate) battery: crate::runtime::battery::BatteryMonitor,
     pub(crate) morph_events: tokio::sync::broadcast::Sender<kaleidux_common::MorphEvent>,
     pub(crate) desktop_audio: crate::runtime::desktop_audio::DesktopAudio,
@@ -507,6 +510,8 @@ impl MainLoopContext {
             startup_present_barrier: None,
             latest_video_frames,
             cmd_rx,
+            love_menus: HashMap::new(),
+            love_revision: 0,
             rule_command_sender: cmd_tx.clone(),
             layer_compile_queue: crate::runtime::layer_commands::start_worker(cmd_tx),
             deferred_layer_rules: std::collections::VecDeque::new(),

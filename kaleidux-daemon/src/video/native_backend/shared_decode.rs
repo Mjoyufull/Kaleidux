@@ -19,7 +19,6 @@ use tracing::{debug, info};
 struct SharedDecodeKey {
     source: crate::media_source::PlaybackSource,
     group_id: u64,
-    max_publish_fps: Option<u32>,
     playback_window: Option<crate::media_source::PlaybackWindow>,
 }
 
@@ -39,6 +38,8 @@ pub(super) struct NativeSubscriber {
     paused: AtomicBool,
     started: AtomicBool,
     volume: AtomicU64,
+    publish_interval_ns: u64,
+    last_publish_ns: AtomicU64,
     creation_start: Instant,
 }
 
@@ -51,6 +52,7 @@ pub(super) struct NativeDecodeFanout {
     state: Mutex<FanoutState>,
     primary: Arc<NativeSubscriber>,
     subscriber_count: AtomicUsize,
+    publish_interval_ns: AtomicU64,
     fatal_error: Mutex<Option<String>>,
 }
 
@@ -100,12 +102,14 @@ impl SharedDecodeSession {
             paused: AtomicBool::new(true),
             started: AtomicBool::new(false),
             volume: AtomicU64::new(request.volume.clamp(0.0, 1.0).to_bits()),
+            publish_interval_ns: super::super::publish_interval_ns(request.max_publish_fps)
+                .unwrap_or_default(),
+            last_publish_ns: AtomicU64::new(super::super::NEVER_PUBLISHED_NS),
             creation_start: request.creation_start,
         });
         let key = SharedDecodeKey {
             source: request.source.clone(),
             group_id: request.group_id,
-            max_publish_fps: request.max_publish_fps,
             playback_window: request.playback_window.filter(|window| window.start_ns > 0),
         };
 
@@ -148,7 +152,6 @@ impl SharedDecodeSession {
             fanout,
             metrics: request.metrics,
             control,
-            max_publish_fps: request.max_publish_fps,
             creation_start: request.creation_start,
         };
         let worker = std::thread::Builder::new()
@@ -196,6 +199,7 @@ impl SharedDecodeSession {
         // One audio stream per shared decode group avoids duplicate playback
         // when synchronized outputs use the same source.
         self.control.set_volume(volume);
+        self.fanout.update_publish_interval(state);
         if state.subscribers.values().all(|subscriber| {
             !subscriber.started.load(Ordering::Acquire) || subscriber.paused.load(Ordering::Acquire)
         }) {
@@ -290,6 +294,7 @@ impl NativeDecodeFanout {
                 subscribers: HashMap::from([(first.session_id, first.clone())]),
                 latest_frame: None,
             }),
+            publish_interval_ns: AtomicU64::new(first.publish_interval_ns),
             primary: first,
             subscriber_count: AtomicUsize::new(1),
             fatal_error: Mutex::new(None),
@@ -306,6 +311,7 @@ impl NativeDecodeFanout {
             if inserted_new {
                 self.subscriber_count.fetch_add(1, Ordering::Release);
             }
+            self.update_publish_interval(&state);
             state
                 .latest_frame
                 .as_ref()
@@ -317,12 +323,32 @@ impl NativeDecodeFanout {
     }
 
     fn remove_subscriber(&self, session_id: u64) -> bool {
-        let removed = self.state.lock().subscribers.remove(&session_id);
+        let mut state = self.state.lock();
+        let removed = state.subscribers.remove(&session_id);
         if let Some(subscriber) = removed.as_ref() {
             subscriber.active.store(false, Ordering::Release);
             self.subscriber_count.fetch_sub(1, Ordering::AcqRel);
         }
+        self.update_publish_interval(&state);
         removed.is_some()
+    }
+
+    fn update_publish_interval(&self, state: &FanoutState) {
+        let interval = state
+            .subscribers
+            .values()
+            .filter(|subscriber| {
+                !subscriber.started.load(Ordering::Acquire)
+                    || !subscriber.paused.load(Ordering::Acquire)
+            })
+            .map(|subscriber| subscriber.publish_interval_ns)
+            .min()
+            .unwrap_or_default();
+        self.publish_interval_ns.store(interval, Ordering::Release);
+    }
+
+    pub(super) fn publish_interval_ns(&self) -> u64 {
+        self.publish_interval_ns.load(Ordering::Acquire)
     }
 
     fn subscriber_count(&self) -> usize {
@@ -365,8 +391,9 @@ impl NativeDecodeFanout {
                         .subscribers
                         .values()
                         .filter(|subscriber| {
-                            !subscriber.started.load(Ordering::Acquire)
-                                || !subscriber.paused.load(Ordering::Acquire)
+                            (!subscriber.started.load(Ordering::Acquire)
+                                || !subscriber.paused.load(Ordering::Acquire))
+                                && subscriber.accepts_cadence(self.publish_interval_ns())
                         })
                         .cloned()
                         .collect::<Vec<_>>(),
@@ -453,6 +480,24 @@ impl NativeDecodeFanout {
 }
 
 impl NativeSubscriber {
+    fn accepts_cadence(&self, shared_interval: u64) -> bool {
+        let shared_interval =
+            shared_interval.max(super::super::BATTERY_PUBLISH_INTERVAL_NS.load(Ordering::Relaxed));
+        if self.publish_interval_ns <= shared_interval
+            || !self.first_frame_sent.load(Ordering::Acquire)
+        {
+            return true;
+        }
+        let now = self
+            .creation_start
+            .elapsed()
+            .as_nanos()
+            .min(u128::from(u64::MAX)) as u64;
+        // The decoder applies the battery cap once for the entire session.
+        // Slower subscribers only apply their own additional cap.
+        super::super::should_publish_now(&self.last_publish_ns, Some(self.publish_interval_ns), now)
+    }
+
     fn deliver(&self, frame: VideoFrame) {
         if (self.started.load(Ordering::Acquire) && self.paused.load(Ordering::Acquire))
             || !self.active.load(Ordering::Acquire)
@@ -510,8 +555,29 @@ mod tests {
             paused: AtomicBool::new(false),
             started: AtomicBool::new(true),
             volume: AtomicU64::new(0.0f64.to_bits()),
+            publish_interval_ns: 0,
+            last_publish_ns: AtomicU64::new(super::super::super::NEVER_PUBLISHED_NS),
             creation_start: Instant::now(),
         })
+    }
+
+    #[test]
+    fn mixed_refresh_subscribers_share_the_fastest_active_publication_interval() {
+        let mut fast = subscriber(1);
+        Arc::get_mut(&mut fast).unwrap().publish_interval_ns = 16_666_666;
+        let mut slow = subscriber(2);
+        Arc::get_mut(&mut slow).unwrap().publish_interval_ns = 41_666_666;
+        let fanout = NativeDecodeFanout::new(fast.clone());
+        fanout.add_subscriber(slow.clone());
+        assert_eq!(fanout.publish_interval_ns(), 16_666_666);
+        fast.paused.store(true, Ordering::Release);
+        fanout.update_publish_interval(&fanout.state.lock());
+        assert_eq!(fanout.publish_interval_ns(), 41_666_666);
+        fast.paused.store(false, Ordering::Release);
+        fanout.update_publish_interval(&fanout.state.lock());
+        assert_eq!(fanout.publish_interval_ns(), 16_666_666);
+        fanout.remove_subscriber(1);
+        assert_eq!(fanout.publish_interval_ns(), 41_666_666);
     }
 
     #[test]
@@ -523,7 +589,6 @@ mod tests {
             key: SharedDecodeKey {
                 source: "test".into(),
                 group_id: 1,
-                max_publish_fps: None,
                 playback_window: None,
             },
             control: Arc::new(NativePlaybackControl::new()),
@@ -589,7 +654,6 @@ mod tests {
             key: SharedDecodeKey {
                 source: "test_err".into(),
                 group_id: 10,
-                max_publish_fps: None,
                 playback_window: None,
             },
             control: Arc::new(NativePlaybackControl::new()),

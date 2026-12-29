@@ -46,7 +46,7 @@ fn cover(uv: vec2<f32>, screen_ratio: f32, content_ratio: f32) -> vec2<f32> {
         // Content is "taller" relative to screen (or screen is wider).
         // We match Width. We crop Height (Top/Bottom).
         // scale > 1, so dividing by scale (< 1) shrinks range (zooms in).
-        return vec2<f32>(uv.x, (uv.y - 0.5) / scale + 0.5);
+        return vec2<f32>(uv.x, uv.y / scale + (1.0 - 1.0 / scale) * (0.5 - 0.1 * smoothstep(2.0, 2.5, screen_ratio)));
     } else {
         // Content is "wider" relative to screen.
         // We match Height. We crop Width (Sides).

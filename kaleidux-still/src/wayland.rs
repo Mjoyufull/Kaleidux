@@ -1,6 +1,9 @@
 use std::os::fd::AsFd;
+use std::os::unix::net::UnixStream;
 
 use anyhow::{Context, Result};
+use rustix::event::{PollFd, PollFlags, poll};
+use signal_hook::consts::{SIGINT, SIGTERM};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, Region},
     delegate_compositor, delegate_layer, delegate_output, delegate_registry, delegate_shm,
@@ -54,10 +57,41 @@ pub(crate) fn run(args: Args) -> Result<()> {
         wallpapers: Vec::new(),
         args,
     };
+    let (shutdown, wake) = UnixStream::pair()?;
+    signal_hook::low_level::pipe::register(SIGTERM, wake.try_clone()?)?;
+    signal_hook::low_level::pipe::register(SIGINT, wake)?;
     loop {
-        queue.blocking_dispatch(&mut state)?;
+        queue.dispatch_pending(&mut state)?;
         state.paint_changed(&handle)?;
+        queue.flush()?;
+        let Some(read) = queue.prepare_read() else {
+            continue;
+        };
+        let mut fds = [
+            PollFd::new(&connection, PollFlags::IN),
+            PollFd::new(&shutdown, PollFlags::IN),
+        ];
+        match poll(&mut fds, None) {
+            Err(rustix::io::Errno::INTR) => continue,
+            result => result?,
+        };
+        if !fds[1].revents().is_empty() {
+            drop(read);
+            break;
+        }
+        read.read()?;
     }
+    // Unmap all overlays before destroying their roles. The compositor can
+    // repaint the underlying daemon while the shared buffers are still valid.
+    for wallpaper in &state.wallpapers {
+        let surface = wallpaper.layer.wl_surface();
+        surface.attach(None, 0, 0);
+        surface.commit();
+    }
+    queue.roundtrip(&mut state)?;
+    state.wallpapers.clear();
+    queue.flush()?;
+    Ok(())
 }
 
 struct Still {

@@ -33,6 +33,78 @@ impl MonitorManager {
         Ok(selected.map(|(name, _, _)| name.clone()))
     }
 
+    pub(crate) fn rotate_wallpapers(
+        &mut self,
+        mut names: Vec<String>,
+    ) -> anyhow::Result<
+        std::collections::HashMap<String, (std::path::PathBuf, crate::queue::ContentType)>,
+    > {
+        anyhow::ensure!(
+            !self.spans_outputs(),
+            "Disable spanning before rotating wallpapers"
+        );
+        if names.is_empty() {
+            names = self.outputs.keys().cloned().collect();
+            names.sort_unstable();
+        }
+        anyhow::ensure!(names.len() >= 2, "Select at least two outputs");
+        let mut seen = std::collections::HashSet::new();
+        let mut paths = Vec::with_capacity(names.len());
+        for name in &names {
+            anyhow::ensure!(seen.insert(name), "Duplicate output {name}");
+            anyhow::ensure!(
+                !names
+                    .iter()
+                    .any(|other| other != name && self.shares_playback_with(name, other)),
+                "Select independently playing outputs"
+            );
+            let state = self
+                .outputs
+                .get(name)
+                .ok_or_else(|| anyhow::anyhow!("Unknown output {name}"))?;
+            anyhow::ensure!(
+                !self
+                    .outputs
+                    .keys()
+                    .any(|other| other != name && self.shares_playback_with(name, other)),
+                "Output {name} shares playback with another output"
+            );
+            let path = state
+                .current_path
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("Output {name} has no wallpaper"))?;
+            anyhow::ensure!(
+                crate::queue::SmartQueue::get_content_type(&path).is_some(),
+                "Unsupported wallpaper on {name}"
+            );
+            paths.push(path);
+        }
+        paths.rotate_right(1);
+        for (name, path) in names.iter().zip(&paths) {
+            if let Some(queue) = &self.outputs[name].queue {
+                anyhow::ensure!(
+                    !crate::queue::BlacklistIdentity::new(&queue.stats.blacklist).contains(path),
+                    "Wallpaper is blacklisted"
+                );
+            }
+        }
+        let mut changes = std::collections::HashMap::new();
+        for (name, path) in names.into_iter().zip(paths) {
+            let state = self.outputs.get_mut(&name).expect("validated output");
+            if let Some(queue) = &mut state.queue {
+                queue.enqueue_selected_image(path.clone());
+                // An explicit swap must keep the queue's browser history aligned.
+                if queue.pick_next().as_ref() != Some(&path) {
+                    anyhow::bail!("Wallpaper on {name} is excluded by its queue");
+                }
+            }
+            if let Some(change) = state.apply_selected_path(path) {
+                changes.insert(name, change);
+            }
+        }
+        Ok(changes)
+    }
+
     /// Validate every target before changing any queue. None selects jump/set by root.
     pub(crate) fn prepare_media_selection(
         &mut self,

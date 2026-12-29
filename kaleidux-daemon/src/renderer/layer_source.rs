@@ -299,7 +299,7 @@ fn prepare_layer_in(
     let mut bitmap_align = 1u32;
     let mut bitmap_radius = 0.0f32;
     let mut bitmap_sweep = [0.0; 4];
-    let mut supersample = false;
+    let mut supersample = stage == LayerStage::Morph && !fragment_only;
     let glass = stage == LayerStage::Morph && name.starts_with("glass-");
     let mut glass_tint = [1.0; 4];
     let mut glass_opacity = 1.0f32;
@@ -501,17 +501,7 @@ fn prepare_layer_in(
     let source = if fragment_only {
         super::layer_glsl::translate(stage, &body)?
     } else if supersample {
-        let vertex = FRAME
-            .split_once("@fragment")
-            .expect("layer frame has a fragment entry")
-            .0;
-        [
-            UNIFORMS,
-            vertex,
-            include_str!("../shaders/layers/supersample.wgsl"),
-            &body,
-        ]
-        .join("\n")
+        assemble_supersampled(&body)
     } else {
         assemble(stage, &body)
     };
@@ -711,6 +701,20 @@ fn layout_cells(layout: &MorphLayout, count: usize) -> Result<Vec<[f32; 4]>> {
             ]
         })
         .collect())
+}
+
+pub(super) fn assemble_supersampled(body: &str) -> String {
+    let vertex = FRAME
+        .split_once("@fragment")
+        .expect("layer frame has a fragment entry")
+        .0;
+    [
+        UNIFORMS,
+        vertex,
+        include_str!("../shaders/layers/supersample.wgsl"),
+        body,
+    ]
+    .join("\n")
 }
 
 pub(super) fn assemble(stage: LayerStage, body: &str) -> String {

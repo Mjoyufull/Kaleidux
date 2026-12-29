@@ -1196,7 +1196,12 @@ fn cover_crop(source: (u32, u32), output: (u32, u32)) -> (f64, f64, f64, f64) {
         ((sw - width) * 0.5, 0.0, width, sh)
     } else {
         let height = sw / target_aspect;
-        (0.0, (sh - height) * 0.5, sw, height)
+        (
+            0.0,
+            (sh - height) * f64::from(crate::renderer::vertical_cover_anchor(target_aspect as f32)),
+            sw,
+            height,
+        )
     }
 }
 

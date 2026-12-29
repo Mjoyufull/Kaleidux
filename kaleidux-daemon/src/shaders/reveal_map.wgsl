@@ -22,7 +22,9 @@ fn content_uv(uv: vec2<f32>, aspect: f32, tiled: f32, extent: vec2<u32>, crop: v
         return fract(uv * uniforms.placement.xy / vec2<f32>(extent));
     }
     let scale = uniforms.screen_aspect / aspect;
-    return (uv - vec2<f32>(0.5)) * vec2<f32>(min(1.0, scale), min(1.0, 1.0 / scale)) + vec2<f32>(0.5);
+    let size = vec2<f32>(min(1.0, scale), min(1.0, 1.0 / scale));
+    let anchor = vec2<f32>(0.5, 0.5 - 0.1 * smoothstep(2.0, 2.5, uniforms.screen_aspect));
+    return uv * size + (1.0 - size) * anchor;
 }
 
 @fragment

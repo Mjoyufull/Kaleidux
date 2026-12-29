@@ -122,6 +122,19 @@ impl super::WgpuContext {
         })
     }
 
+    pub(super) fn return_shared_texture_to_pool(
+        &self,
+        texture: std::sync::Arc<wgpu::Texture>,
+        width: u32,
+        height: u32,
+    ) {
+        // A still shared by multiple outputs stays immutable until the last
+        // owner releases it. try_unwrap also invalidates any weak cache entry.
+        if let Ok(texture) = std::sync::Arc::try_unwrap(texture) {
+            self.return_texture_to_pool(texture, width, height);
+        }
+    }
+
     /// Return a texture to the pool for reuse
     pub fn return_texture_to_pool(&self, texture: wgpu::Texture, width: u32, height: u32) {
         let mut pool = self.texture_pool.lock();

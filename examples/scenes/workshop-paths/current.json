@@ -1,0 +1,12 @@
+{
+  "maxcount": 32,
+  "emitter": [{ "name": "boxrandom", "rate": 5, "distancemax": "18 12 0" }],
+  "initializer": [
+    { "name": "sizerandom", "min": 12, "max": 18 },
+    { "name": "lifetimerandom", "min": 5, "max": 5 }
+  ],
+  "operator": [
+    { "name": "forcepath", "tangentstrength": 135, "attraction": 3.8, "damping": 1.3, "radius": 0 },
+    { "name": "movement" }
+  ]
+}

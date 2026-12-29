@@ -69,8 +69,11 @@ pub struct SmartQueue {
     planned_sequential_type: Option<ContentType>,
     pub history: VecDeque<QueueEntry>,
     forward_history: VecDeque<QueueEntry>,
+    pub(crate) preference_outputs: Vec<String>,
+    explicit_excerpt_lengths: HashMap<PathBuf, u64>,
     excerpt_length_ns: Option<u64>,
     excerpt_plans: HashMap<PathBuf, excerpts::ExcerptPlan>,
+    explicit_selection: Option<PathBuf>,
     selected_images: VecDeque<PathBuf>,
     pub root_path: PathBuf,
     pub active_playlist: Option<String>,
@@ -117,6 +120,7 @@ mod discovery;
 mod excerpts;
 pub use excerpts::QueueEntry;
 mod filesystem_scan;
+mod loveit;
 pub(crate) mod media_index;
 mod picking;
 mod pool_events;

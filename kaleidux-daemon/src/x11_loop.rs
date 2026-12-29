@@ -43,7 +43,8 @@ fn sync_output_suspension(
     fullscreen: Option<&Fullscreen>,
     geometries: &HashMap<String, (i16, i16, u16, u16)>,
 ) {
-    if fullscreen.is_none() && !power.enabled() && suspended_since.is_empty() {
+    let gaming = ctx.monitor_manager.gaming_mode();
+    if !gaming && fullscreen.is_none() && !power.enabled() && suspended_since.is_empty() {
         return;
     }
     suspended_since.retain(|name, _| ctx.renderers.contains_key(name));
@@ -54,7 +55,7 @@ fn sync_output_suspension(
             && fullscreen
                 .zip(geometries.get(name))
                 .is_some_and(|(state, geometry)| state.covers(*geometry));
-        if occluded || !power.is_powered(name) {
+        if gaming || occluded || !power.is_powered(name) {
             if !suspended_since.contains_key(name) {
                 suspended_since.insert(name.clone(), now);
                 off.push(name.clone());
@@ -97,6 +98,8 @@ pub async fn run(config: orchestration::Config, log_level: Option<u8>) -> anyhow
 
     let mut surface_infos = Vec::new();
     for (name, x, y, width, height) in monitors {
+        ctx.monitor_manager
+            .register_display(backend.display_profile(&name, width, height));
         ctx.monitor_manager.add_output(&name, "X11 Display").await;
         let win = backend.create_wallpaper_window(&name, x, y, width, height)?;
         window_to_renderer.insert(win, name.clone());
@@ -713,6 +716,10 @@ async fn reconcile_monitors(
     let current = backend.get_connected_monitors()?;
     let current_names: HashSet<_> = current.iter().map(|(name, ..)| name.clone()).collect();
     retry.retain_outputs(&current_names);
+    for (name, _, _, width, height) in &current {
+        ctx.monitor_manager
+            .register_display(backend.display_profile(name, *width, *height));
+    }
     let mut removed: Vec<_> = geometries
         .keys()
         .chain(pending.keys())

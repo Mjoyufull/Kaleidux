@@ -203,6 +203,9 @@ enum Commands {
         path: std::path::PathBuf,
         #[arg(short, long)]
         output: Option<String>,
+        /// Queue a long video as bounded excerpts (seconds per excerpt)
+        #[arg(long, num_args = 0..=1, default_missing_value = "180", conflicts_with_all = ["reveal_map", "transition"])]
+        sequence: Option<u64>,
         /// PNG with per-pixel transition timing
         #[arg(long, value_name = "PNG", conflicts_with = "transition")]
         reveal_map: Option<std::path::PathBuf>,
@@ -248,6 +251,9 @@ enum Commands {
         output: Option<String>,
     },
 
+    /// Rotate the current wallpapers across the listed outputs (default: all outputs)
+    Switch { outputs: Vec<String> },
+
     /// Switch to the previous wallpaper (if history exists)
     #[command(visible_alias = "p")]
     Prev {
@@ -265,7 +271,7 @@ enum Commands {
         path: Option<std::path::PathBuf>,
 
         /// Output to read the current wallpaper from
-        #[arg(short, long, conflicts_with = "path")]
+        #[arg(short, long)]
         output: Option<String>,
 
         /// Frequency multiplier (e.g., 2.0 = 2x more likely)
@@ -276,7 +282,29 @@ enum Commands {
     /// Remove a file from the love list (reset to normal frequency)
     Unlove {
         /// Path to the file
-        path: String,
+        path: Option<std::path::PathBuf>,
+        #[arg(short, long)]
+        output: Option<String>,
+    },
+
+    /// Reduce wallpaper frequency, or exclude it from automatic selection
+    Dislike {
+        path: Option<std::path::PathBuf>,
+        #[arg(short, long)]
+        output: Option<String>,
+        #[arg(long)]
+        hard: bool,
+    },
+
+    /// Profile the configured library for display matching and optional palette selection
+    Pregame {
+        #[arg(long)]
+        palette: bool,
+        #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u8).range(1..=60))]
+        seconds: u8,
+        /// Executable accepting an input image and output depth PNG
+        #[arg(long)]
+        depth_tool: Option<std::path::PathBuf>,
     },
 
     /// List all loved wallpapers with their multipliers
@@ -288,6 +316,12 @@ enum Commands {
 
     /// Clear manual pause (named inhibitors still apply)
     Resume,
+
+    /// Enable or disable gaming mode for all outputs
+    Gaming {
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
+    },
 
     /// Inhibit wallpaper playback with a named reason
     Inhibit {
@@ -447,7 +481,14 @@ async fn main() -> std::process::ExitCode {
 }
 
 async fn run() -> anyhow::Result<()> {
-    let cli = Cli::parse();
+    let mut args: Vec<_> = std::env::args_os().collect();
+    if let Some(index) = args.iter().position(|arg| arg == "-Syy" || arg == "-Sdyy") {
+        if args[index] == "-Sdyy" {
+            args.insert(index + 1, "--palette".into());
+        }
+        args[index] = "pregame".into();
+    }
+    let cli = Cli::parse_from(args);
 
     let socket_path = cli
         .socket
@@ -594,6 +635,7 @@ async fn run() -> anyhow::Result<()> {
         },
         Commands::Status => Request::QueryOutputs,
         Commands::Next { output } => Request::Next { output },
+        Commands::Switch { outputs } => Request::Switch { outputs },
         Commands::Jump { path, output } => Request::Jump {
             path: media_locator(path)?,
             output,
@@ -603,9 +645,16 @@ async fn run() -> anyhow::Result<()> {
             output,
             reveal_map,
             transition,
+            sequence,
         } => {
             let path = media_locator(path)?;
-            if let Some(map) = reveal_map {
+            if let Some(seconds) = sequence {
+                Request::SetSequence {
+                    path,
+                    output,
+                    seconds,
+                }
+            } else if let Some(map) = reveal_map {
                 Request::SetReveal {
                     path,
                     output,
@@ -658,17 +707,45 @@ async fn run() -> anyhow::Result<()> {
             path,
             output,
             multiplier,
-        } => match path {
-            Some(path) => Request::Love {
-                path: media_locator(path)?,
-                multiplier,
-            },
-            None => Request::LoveCurrent { output, multiplier },
+        } => Request::Rate {
+            path: path.map(rating_locator).transpose()?,
+            output,
+            multiplier,
         },
-        Commands::Unlove { path } => Request::Unlove { path },
+        Commands::Unlove { path, output } => Request::Rate {
+            path: path.map(rating_locator).transpose()?,
+            output,
+            multiplier: 1.0,
+        },
+        Commands::Dislike { path, output, hard } => Request::Rate {
+            path: path.map(rating_locator).transpose()?,
+            output,
+            multiplier: if hard { 0.0 } else { 0.25 },
+        },
+        Commands::Pregame {
+            palette,
+            seconds,
+            depth_tool,
+        } => Request::Pregame {
+            palette_seconds: palette.then_some(seconds),
+            depth_tool: depth_tool
+                .or_else(|| std::env::var_os("KLD_DEPTH_TOOL").map(Into::into))
+                .map(|path| path.to_string_lossy().into_owned()),
+        },
         Commands::Lovelist => Request::LoveitList,
         Commands::Pause => Request::Pause,
         Commands::Resume => Request::Resume,
+        Commands::Gaming { state } => {
+            if state == "on" {
+                Request::Inhibit {
+                    reason: "gaming".into(),
+                }
+            } else {
+                Request::Uninhibit {
+                    reason: "gaming".into(),
+                }
+            }
+        }
         Commands::Inhibit { reason } => Request::Inhibit { reason },
         Commands::Uninhibit { reason } => Request::Uninhibit { reason },
         Commands::Inhibitors { .. } => Request::Inhibitors,
@@ -804,12 +881,15 @@ async fn run() -> anyhow::Result<()> {
                             println!("{}", serde_json::to_string_pretty(&layers)?)
                         }
                         Response::LoveitList(entries) => {
-                            println!("{:<50} | {:<5} | {:<5}", "Path", "Loveit", "Uses");
+                            println!("{:<50} | {:<12} | {:<6} | Uses", "Path", "Output", "Rating");
                             println!("{}", "-".repeat(66));
                             for entry in entries {
                                 println!(
-                                    "{:<50} | {:<5.1} | {:<5}",
-                                    entry.path, entry.multiplier, entry.count
+                                    "{:<50} | {:<12} | {:<6.2} | {}",
+                                    entry.path,
+                                    entry.output.as_deref().unwrap_or("all"),
+                                    entry.multiplier,
+                                    entry.count
                                 );
                             }
                         }
@@ -872,6 +952,18 @@ async fn run() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+fn rating_locator(path: std::path::PathBuf) -> anyhow::Result<String> {
+    if let Ok(locator) = media_locator(path.clone()) {
+        return Ok(locator);
+    }
+    let absolute = if path.is_absolute() {
+        path
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    Ok(absolute.to_string_lossy().into_owned())
 }
 
 fn media_locator(path: std::path::PathBuf) -> anyhow::Result<String> {

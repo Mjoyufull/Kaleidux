@@ -51,8 +51,15 @@ pub struct FileMetadata {
     pub discovered_at: u64, // Unix timestamp
 }
 
+pub(crate) mod profile;
+pub(crate) mod taste;
+
 pub struct FileCache {
     db: Database,
+    pub(crate) taste: parking_lot::RwLock<taste::TasteStore>,
+    taste_writer: parking_lot::Mutex<()>,
+    pub(crate) profiling: std::sync::atomic::AtomicBool,
+    pub(crate) rating_revision: std::sync::atomic::AtomicU64,
 }
 
 impl FileCache {
@@ -114,6 +121,7 @@ impl FileCache {
             let _ = write_txn.open_table(PLAYLISTS_TABLE)?;
             let _ = write_txn.open_table(BLACKLIST_TABLE)?;
             let _ = write_txn.open_table(HISTORY_TABLE)?;
+            let _ = write_txn.open_table(taste::TABLE)?;
         }
         {
             let mut pools = write_txn.open_table(POOL_TABLE)?;
@@ -141,7 +149,14 @@ impl FileCache {
             );
         }
 
-        Ok(Self { db })
+        let taste = parking_lot::RwLock::new(taste::TasteStore::load(&db)?);
+        Ok(Self {
+            db,
+            taste,
+            taste_writer: parking_lot::Mutex::new(()),
+            profiling: std::sync::atomic::AtomicBool::new(false),
+            rating_revision: std::sync::atomic::AtomicU64::new(0),
+        })
     }
 
     #[cfg(test)]

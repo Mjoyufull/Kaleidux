@@ -117,21 +117,77 @@ kldctl reload
 kldctl kill
 ```
 
-### Weighting and Favorites
+### Monitor preferences, library profiling, and switching
+
+The glass heart rates the current wallpaper for its display. A left click
+toggles the pink favorite. A right click marks a soft dislike in sky blue;
+a second right click excludes that source from automatic selection and advances
+the queue. Hold the right button for half a second to open the display rating
+menu. Its four controls assign favorite, soft dislike, hard dislike and neutral.
+
+The daemon saves the display name, pixel dimensions and PPI when the compositor
+reports physical dimensions. Preferences follow the closest connected display
+when the original display is disconnected. Legacy global favorites remain usable.
 
 ```sh
-# Mark a wallpaper as loved (default multiplier: 2.0x selection probability)
-kldctl love /home/your-user/Pictures/Wallpapers/fav.jpg
-
-# Set custom multiplier (3.5x more likely to appear under loveit sorting)
-kldctl love /home/your-user/Pictures/Wallpapers/fav.jpg -m 3.5
-
-# Reset wallpaper to standard weight (multiplier 1.0)
-kldctl unlove /home/your-user/Pictures/Wallpapers/fav.jpg
-
-# Print table of loved wallpapers with weights and pick counts
-kldctl lovelist
+./target/release/kldctl love
+./target/release/kldctl love -o DP-1 ~/Pictures/Wallpapers/fav.jpg -m 3.5
+./target/release/kldctl dislike -o DP-1
+./target/release/kldctl dislike --hard -o DP-1
+./target/release/kldctl unlove -o DP-1
+./target/release/kldctl lovelist
+./target/release/kldctl switch
+./target/release/kldctl switch DP-1 HDMI-A-1
+./target/release/kldctl set ~/Videos/long.mp4 --sequence 120
+./target/release/kldctl gaming on
+./target/release/kldctl gaming off
 ```
+
+Specify `-o all` to rate each connected display. A hard dislike excludes the
+source from that display's automatic picks. Explicit `set` can still display it.
+Switch rotates the sources among independently playing outputs. The positional
+order determines the direction of a rotation. Grouped or spanning playback has
+one shared source and needs independent outputs for this operation.
+
+Sequence duration is in seconds, with 180 seconds when the flag is used without
+a value. The queue retains individual excerpt windows as history entries.
+
+Pregame scans the active wallpaper libraries in a background job. It stores
+dimensions for still images, dimensions and bitrate for video, and optionally
+a compact Oklab lightness/hue/chroma profile. Video probes use installed
+`ffprobe`; palette sampling uses installed `ffmpeg`. They handle one source
+at a time with bounded output and cancellation on daemon shutdown. Logs report
+the number of completed and failed profiles.
+
+```sh
+./target/release/kldctl -Syy
+./target/release/kldctl -Sdyy
+./target/release/kldctl pregame --palette --seconds 30
+./target/release/kldctl -Syy --depth-tool "$PWD/examples/shiftpaper-depth.sh"
+```
+
+The default palette sample is the first ten seconds of a video. Set `--seconds`
+between 1 and 60 to change it. The optional depth executable receives the input
+image and temporary output PNG as two arguments. The daemon validates and installs
+the result as a sibling `*.depth.png` without overwriting existing maps. The
+shiftpaper example expects an installed depth model.
+
+Manual selections inside a configured wallpaper directory contribute a decaying
+frequency bonus. Quality matching rewards sufficient pixels, aspect ratio and
+video bitrate per pixel, with up to 40% additional weight for well-matched sources.
+Undersized sources receive a reduced weight. Of the weighted random draws, 12%
+favor loved items and 10% favor least-used files. A further 63.2% of draws
+use the palette of the previous wallpaper when available, and 74% of those prefer
+the next nearby hue around the color wheel. Other palette draws emphasize lightness.
+These percentages choose weighting policies, so the final pick remains randomized.
+Tune them and the resolution/frecency weights in `[global.loveit]` in the example configuration.
+
+Gaming mode combines the existing named inhibitor with per-output render suspension,
+including animated layers and video. Other named inhibitors remain effective after
+gaming mode ends.
+
+The wide-output cover policy gradually shifts the vertical crop upward between
+2:1 and 5:2 aspect ratios, preserving centered cover on conventional displays.
 
 ## Daemon Invocation and CLI Flags
 
@@ -186,8 +242,13 @@ explicitly.
 Kaleidux uses Wayland when `WAYLAND_DISPLAY` or `WAYLAND_SOCKET` is set.
 Otherwise it uses X11 when `DISPLAY` is set. Select a backend explicitly
 with `./target/release/kaleidux-daemon --display-backend x11` or
-`--display-backend wayland`. Wayland requires `wlr-layer-shell` and a build
-with `display-wayland`. X11 requires `display-x11`.
+`--display-backend wayland`. Wayland requires a build with `display-wayland`.
+Kaleidux uses `wlr-layer-shell` when available and opens a fullscreen
+`xdg-shell` window per output otherwise. Set `KLD_WAYLAND_WINDOW=1` to
+exercise the fallback. Its app ID is `org.kaleidux.Wallpaper`. The compositor
+controls placement and stacking for these windows. Independent surfaces,
+panel reservations and `kaleidux-still` require layer-shell. X11 requires
+`display-x11`.
 
 ### Still renderer
 
@@ -363,11 +424,29 @@ properties with `./target/release/kldctl web '{"accent":"#365785"}'` while
 playing `examples/scenes/web-clock`.
 
 Workshop projects can point to a video, local HTML or a 2D scene with
-images, labels, sphere emitters, box emitters, and image-mask emitters. The
+images, labels, sphere emitters, box emitters, image-mask emitters and path emitters. The
 native particle renderer supports authored bursts, delays, finite emission
 durations, directional spans, sphere cones, radial launch speeds and
 per-particle colour and opacity ranges. Particle trajectories respect whether
 the preset includes the Movement operator.
+
+The native renderer uses the particle object's `path` dependency to place
+`layerpath` particles along a 2D curve. It samples by distance, so sequential
+placement spaces particles evenly across segments of different lengths.
+`movementpath` supports distance, percentage and lifetime travel, with stop,
+repeat, mirror, delete and release at the end. Path points are relative to the
+path layer's origin and the incoming and outgoing handles are relative to each
+point. Set `KLD_WORKSHOP_RENDERER=""` to select this renderer when the optional
+helper is installed. [Emitter settings](https://docs.wallpaperengine.io/en/scene/particles/component/emitter.html#layer-path-emitter)
+[Path motion](https://docs.wallpaperengine.io/en/scene/particles/component/operator.html#move-along-path)
+
+`forcepath` attracts particles toward the nearest point on the selected
+curve and accelerates them along its tangent. Set `attraction`, `tangentstrength`,
+`damping`, `radius`, `start` and `end` on the operator. A zero radius
+allows influence throughout the scene. See `examples/scenes/workshop-paths`
+for a sequential emitter and a separate force-driven emitter.
+[Force along a path](https://docs.wallpaperengine.io/en/scene/particles/component/operator.html#force-along-path)
+
 Image materials can set sprite size
 and blend additively. PKG textures support ordinary images
 and TEXV0005 RGBA or DXT1/3/5, with LZ4 payloads when `liblz4.so.1` is
@@ -395,6 +474,37 @@ KLD_WORKSHOP_RENDERER="$PWD/tools/workshop-renderer/target/release/kaleidux-work
 The bundled GUI bridge can list projects and properties and send changes to
 the active scene. Set `KLD_WORKSHOP_RENDERER=` to select the native scene
 renderer explicitly.
+
+The helper expands multi-pass materials, evaluates combo conditions, handles
+copy and swap commands, and alternates render targets on longer chains.
+A pass can read its own named target from the previous frame. It writes to
+a scratch target at the same scale before copying the result back.
+`examples/scenes/workshop-passes` exercises these features.
+`examples/scenes/workshop-model` uses SceneScript `engine.animate`,
+`engine.isObjectValid`, indexed geometry and a moving perspective camera.
+Click **Folded light** to switch cameras. Use
+`./target/release/kldctl web '{"spin":2}'` to change the rotation speed.
+
+In model scenes, property and effect scripts share variables with model scripts.
+They can change existing layers, create and remove text or images, toggle
+effects, update shader constants and receive media events. The helper supports
+animated MDLV meshes, ordinary images interleaved with models and a subset of
+material shaders with up to ten texture slots. Custom vertex shaders can use
+signed tangents and four-component UVs. Complex effects, particles and text
+use the main scene pass. The model pass draws over that pass.
+
+Camera paths accept timed points or keyframe curves for eye, center, up,
+field of view and zoom. Set `queuemode` to `single`, `sequential` or `random`.
+The active camera advances its own queue. A change to static camera transforms
+takes effect when no camera layer is active.
+[SceneScript camera and model functions](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/IScene.html)
+
+The helper merges changed storage keys on shutdown and during playback.
+Outputs use independent snapshots. The last writer wins when two outputs
+change the same key. Look under `$XDG_DATA_HOME/kaleidux/scenescript` or
+`~/.local/share/kaleidux/scenescript` for saved state.
+[SceneScript engine](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/IEngine.html)
+[Model data](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/IModelData.html)
 
 Put `kaleidux-wallpapers.txt` or `kaleidux advanced wallpapers.txt` inside a
 wallpaper directory to include extra sources. Write one relative or absolute
@@ -887,7 +997,7 @@ Video backend selection is controlled via the `--video-backend` CLI flag or the 
 | Architecture Profile | Direct libavcodec demux and decode | Offscreen GL rendering into shared texture | GStreamer pipeline graph with autoplugging |
 | Typical Workload | Hardware decoded looping video and audio | Audio-enabled wallpapers, mpv filters | Specialized GStreamer plugins or CUDA setups |
 
-Performance and resource utilization depend on hardware decode availability, driver support, and video resolution rather than backend selection alone. Appsink in automatic video mode can export P010 VA surfaces as separate luma and chroma planes when the buffer retains its GStreamer VA allocation and the Vulkan adapter can import the layout. The existing renderer samples those GPU planes after a synchronized device copy. Incompatible surfaces fall back to CPU delivery.
+Performance and resource utilization depend on hardware decode availability, driver support, and video resolution rather than backend selection alone. Appsink in automatic video mode can export P010 VA surfaces as separate luma and chroma planes when the buffer retains its GStreamer VA allocation and the Vulkan adapter can import the layout. The default renderer samples those GPU planes after a synchronized device copy. Set `KLD_VULKAN_SAMPLE_DMABUF=1` to sample the imported planes directly into the RGB target when the modifier supports it. Incompatible surfaces fall back to CPU delivery.
 
 ### Audio Mechanics and Volume Control
 
@@ -903,7 +1013,7 @@ Performance and resource utilization depend on hardware decode availability, dri
 
 Start the daemon with `--streamed` to compare the experimental policy. It preserves source-rate `video-fps = "unlimited"`, transitions and hardware decoding.
 
-Images use file-backed decoding, a 16 MiB prepared-memory cache, no decoded-source cache, and no speculative prefetch. mpv packet read-ahead is limited to 8 MiB forward, 1 MiB backward and 0.5 seconds (ordinary mode uses 32/4 MiB and one second). Appsink keeps its existing one-frame queue and limits source buffering to 4 MiB/0.5 seconds if buffering is used. Native FFmpeg already reads packets from the file on demand; it benefits from the shared image policy without adding a second video input mode. Decoded reference frames, active output textures and codec working memory are still required. This policy can trade more disk reads and image decode work for lower cache residency.
+Images use file-backed decoding, a 16 MiB prepared-memory cache, no decoded-source cache, and no speculative prefetch. mpv packet read-ahead is limited to 8 MiB forward, 1 MiB backward and 0.5 seconds (ordinary mode uses 12/0 MiB and 0.35 seconds locally, or 32/4 MiB and one second for remote streams). Appsink keeps its existing one-frame queue and limits source buffering to 4 MiB/0.5 seconds if buffering is used. Native FFmpeg already reads packets from the file on demand; it benefits from the shared image policy without adding a second video input mode. Decoded reference frames, active output textures and codec working memory are still required. This policy can trade more disk reads and image decode work for lower cache residency.
 
 For FFmpeg, `KLD_NATIVE_HWDECODER=software` or `--video-mode cpu` forces CPU decoding, `nvdec` requests NVIDIA hardware decoding, and `vulkan` requests Vulkan Video. `WGPU_BACKEND=vulkan` selects rendering only. CUDA NV12 frames use a GPU copy into persistent Vulkan planes with event/timeline synchronization, avoiding host readback. Vulkan NV12 uses exportable DRM modifier surfaces when the installed FFmpeg and driver support them; unsupported formats, tilings or imports fall back to hardware readback. The initial candidate log is followed by an actual-frame path log and counters. A decoder that fails after opening is excluded before trying the next supported decoder, then software.
 
@@ -967,7 +1077,7 @@ sorting = "loveit" # Options: "loveit", "random", "ascending", "descending"
 
 1. `loveit` (default):
    - Computes weighted random selection using pick counts, last-seen timestamps, and love multipliers.
-   - Files marked via `kldctl love <path> -m <multiplier>` receive weighted preference.
+   - Per-display ratings, manually chosen wallpapers, and pregame media profiles contribute to the weight.
    - Statistics are persisted in an embedded redb database at `~/.cache/kaleidux/cache.redb`.
    - In-memory statistics are bounded to 5,000 LRU entries (`STATS_LRU_CAP`). Infrequently seen wallpapers eventually age out of the LRU cache.
 2. `random`:
@@ -1276,6 +1386,10 @@ Kaleidux evaluates environment variables at startup and during playback to confi
 | `KLD_NATIVE_HWDECODER` | String | `auto` | Native decoder preference: `software`/`none`, `vulkan`, `vaapi`, `nvdec`, `qsv`, or another available platform API. Hardware failure falls back through supported candidates then software. |
 | `KLD_NATIVE_SURFACE_IMPORT` | Boolean | `true` | Set to `0` to compare hardware decoding with CPU readback instead of GPU frame delivery. |
 | `KLD_NATIVE_WAYLAND_SURFACE` | Boolean | `true` | Allow native video presentation using the receiving surface's DMA-BUF format and modifier feedback. Set to `0` to force composition. |
+| `KLD_WAYLAND_WINDOW` | Boolean | `false` | Set to `1` to use fullscreen XDG windows on a compositor that also supports layer-shell. |
+| `KLD_VULKAN_SAMPLE_DMABUF` | Boolean | `false` | Set to `1` to sample imported NV12 or P010 planes directly into the composed RGB target on the existing Vulkan device. Direct Wayland presentation takes priority. |
+| `KLD_VULKAN_COMBINED_P010` | Boolean | `false` | With external sampling enabled, request a single multi-plane P010 VA surface. The default uses separate R16 and GR1616 planes. |
+| `KLD_CUDA_ASYNC_TIMELINE` | Boolean | `false` | Set to `1` to queue the CUDA wait on Vulkan and retain one producer until its copy completes. Experimental. A failed producer can stall the GPU queue. |
 | `KLD_NATIVE_GL_SURFACE` | Boolean | `false` | Try EGL DMA-BUF sampling into an RGB Wayland buffer when the compositor cannot accept the NV12 buffer. Uses a second graphics context. Available for eligible SDR FFmpeg frames. |
 | `KLD_NATIVE_AUDIO_SINK` | String | `autoaudiosink` | GStreamer audio output element; `fakesink` permits silent timing tests. |
 | `WGPU_BACKEND` | String | automatic | WGPU rendering API, such as `vulkan` or `gl`; this does not choose the video decoder. |
@@ -1304,7 +1418,7 @@ Kaleidux evaluates environment variables at startup and during playback to confi
 |---|---|---|---|
 | `KLD_CUDA_SKIP_FRAME_SYNC` | Boolean (`1`/`true`) | Unset | When set to `1`, `true`, `yes`, or `on`, skips CUDA stream synchronization prior to Vulkan texture upload. Default is unset (frame sync enabled). |
 | `KLD_CUDA_LAYOUT_PREFER_VIDEOINFO` | Boolean (`1`/`true`) | Unset | When set to `1`, `true`, `yes`, or `on`, forces CUDA layout negotiation to derive geometry from GStreamer VideoInfo instead of negotiated buffer caps. |
-| `KLD_NVDEC_OUTPUT_SURFACES` | Integer | `2` | Number of NVDEC output surfaces allocated in the decoder pool (clamped to maximum 16). |
+| `KLD_NVDEC_OUTPUT_SURFACES` | Integer | `2` | GStreamer NVDEC output surfaces, up to 16. Use `1` to force a decoder copy for a comparison run, or `0` for the plugin to choose. [NVDEC output surfaces](https://gstreamer.freedesktop.org/documentation/nvcodec/nvav1dec.html#nvav1dec:num-output-surfaces) |
 
 ### libmpv Backend Knobs
 

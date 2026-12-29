@@ -19,7 +19,7 @@ pub(crate) async fn handle_command(
     mut ctx: CommandContext<'_>,
 ) -> Response {
     let transition_override = command.transition_override;
-    let req = match command.request {
+    let mut req = match command.request {
         Request::LayersSet(selection) => {
             let Some(layers) = command.compiled_layers else {
                 return Response::Error("Layers were not compiled".into());
@@ -74,7 +74,9 @@ pub(crate) async fn handle_command(
             Request::Preview { .. }
                 | Request::Jump { .. }
                 | Request::Set { .. }
+                | Request::SetSequence { .. }
                 | Request::Img { .. }
+                | Request::Switch { .. }
                 | Request::Next { .. }
                 | Request::Prev { .. }
                 | Request::Clear { .. }
@@ -83,6 +85,7 @@ pub(crate) async fn handle_command(
                 | Request::Playlist(_)
                 | Request::Blacklist(_)
                 | Request::Love { .. }
+                | Request::Rate { .. }
                 | Request::LoveCurrent { .. }
                 | Request::Unlove { .. }
         )
@@ -95,6 +98,23 @@ pub(crate) async fn handle_command(
         && let Some(state) = ctx.preview.take()
     {
         state.finish(true, &mut ctx);
+    }
+    if let Request::Rate {
+        path,
+        output,
+        multiplier,
+    } = req
+    {
+        let skip_current = path.is_none() && multiplier == 0.0;
+        if let Err(error) = super::layer_commands::rate(&mut ctx, path, output.clone(), multiplier)
+        {
+            return Response::Error(error.to_string());
+        }
+        if skip_current {
+            req = Request::Next { output };
+        } else {
+            return Response::Ok;
+        }
     }
     if let Request::Love { path, multiplier } = req {
         return super::layer_commands::love(&mut ctx, path, multiplier);
@@ -131,6 +151,7 @@ pub(crate) async fn handle_command(
         Request::Preview { output, .. }
         | Request::Jump { output, .. }
         | Request::Set { output, .. }
+        | Request::SetSequence { output, .. }
         | Request::Img { output, .. }
         | Request::Next { output }
         | Request::Prev { output }
@@ -159,6 +180,11 @@ pub(crate) async fn handle_command(
         Request::Jump { path, .. } => Request::Jump {
             path,
             output: selected_output,
+        },
+        Request::SetSequence { path, seconds, .. } => Request::SetSequence {
+            path,
+            output: selected_output,
+            seconds,
         },
         Request::Set { path, .. } => Request::Set {
             path,
@@ -215,6 +241,18 @@ pub(crate) async fn handle_command(
             {
                 return Response::Error(error.to_string());
             }
+            monitor_manager.record_manual_selection(&path, &output);
+            Request::Next { output }
+        }
+        Request::SetSequence {
+            path,
+            output,
+            seconds,
+        } => {
+            if let Err(error) = monitor_manager.sequence_selection(&path, &output, seconds) {
+                return Response::Error(error.to_string());
+            }
+            monitor_manager.record_manual_selection(&path, &output);
             Request::Next { output }
         }
         Request::Set { path, output } => {
@@ -222,12 +260,14 @@ pub(crate) async fn handle_command(
             {
                 return Response::Error(error.to_string());
             }
+            monitor_manager.record_manual_selection(&path, &output);
             Request::Next { output }
         }
         Request::Img { path, output } => {
             if let Err(error) = monitor_manager.prepare_media_selection(&path, &output, None) {
                 return Response::Error(error.to_string());
             }
+            monitor_manager.record_manual_selection(&path, &output);
             Request::Next { output }
         }
         request => request,
@@ -240,12 +280,24 @@ pub(crate) async fn handle_command(
         | Request::PreviewEnd { .. }
         | Request::Jump { .. }
         | Request::Set { .. }
+        | Request::SetSequence { .. }
         | Request::Workshop { .. }
         | Request::SetReveal { .. }
         | Request::SetTransition { .. }
         | Request::Img { .. } => {
             unreachable!("normalized image selection")
         }
+        Request::Pregame {
+            palette_seconds,
+            depth_tool,
+        } => monitor_manager
+            .pregame(
+                palette_seconds,
+                depth_tool.map(Into::into),
+                shutdown_flag.clone(),
+            )
+            .map(|()| Response::Ok)
+            .unwrap_or_else(|error| Response::Error(error.to_string())),
         Request::PerfSnapshot => Response::PerfSnapshot(metrics.perf_snapshot()),
         Request::QueryOutputs => {
             let outputs = renderers
@@ -262,8 +314,15 @@ pub(crate) async fn handle_command(
                 .collect();
             Response::OutputInfo(outputs)
         }
-        Request::Next { output } => {
-            let changes = monitor_manager.handle_next(output);
+        request @ (Request::Next { .. } | Request::Switch { .. }) => {
+            let changes = match request {
+                Request::Next { output } => monitor_manager.handle_next(output),
+                Request::Switch { outputs } => match monitor_manager.rotate_wallpapers(outputs) {
+                    Ok(changes) => changes,
+                    Err(error) => return Response::Error(error.to_string()),
+                },
+                _ => unreachable!(),
+            };
             if let Some(snapshot) = starting_preview {
                 *preview = Some(super::preview::PreviewState::begin(
                     snapshot,
@@ -363,6 +422,7 @@ pub(crate) async fn handle_command(
         | Request::MediaPlayerWatch { .. }
         | Request::WindowWatch
         | Request::MediaPlayer(_)
+        | Request::Rate { .. }
         | Request::LoveCurrent { .. }
         | Request::Unlove { .. }
         | Request::Love { .. } => {

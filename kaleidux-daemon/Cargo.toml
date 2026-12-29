@@ -53,6 +53,7 @@ display-x11 = ["display-wayland", "dep:x11rb"]
 jemalloc = ["dep:tikv-jemallocator"]
 
 [dependencies]
+blake3 = "1.8"
 kaleidux-common = { workspace = true }
 wgpu = { workspace = true }
 wgpu-hal = { workspace = true }

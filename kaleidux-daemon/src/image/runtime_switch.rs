@@ -34,7 +34,7 @@ where
 }
 
 pub(crate) fn annotate_shared_image_targets(pending: &mut [PendingContentSwitch]) {
-    let mut largest_by_path: HashMap<PathBuf, (u32, u32, u64)> = HashMap::new();
+    let mut largest_by_path: HashMap<PathBuf, (u32, u32, usize)> = HashMap::new();
     for change in pending.iter() {
         if change.content_type != queue::ContentType::Image {
             continue;
@@ -44,13 +44,9 @@ pub(crate) fn annotate_shared_image_targets(pending: &mut [PendingContentSwitch]
             .and_modify(|target| {
                 target.0 = target.0.max(change.target_width);
                 target.1 = target.1.max(change.target_height);
-                target.2 = u64::from(target.0) * u64::from(target.1);
+                target.2 += 1;
             })
-            .or_insert((
-                change.target_width,
-                change.target_height,
-                change.target_area,
-            ));
+            .or_insert((change.target_width, change.target_height, 1));
     }
 
     for change in pending.iter_mut() {
@@ -59,7 +55,8 @@ pub(crate) fn annotate_shared_image_targets(pending: &mut [PendingContentSwitch]
         }
         change.shared_image_target = largest_by_path
             .get(&change.path)
-            .map(|(width, height, _area)| (*width, *height));
+            .filter(|(_, _, count)| *count > 1)
+            .map(|(width, height, _)| (*width, *height));
     }
 }
 

@@ -198,8 +198,11 @@ fn make_test_queue(
         strategy,
         history: VecDeque::new(),
         forward_history: VecDeque::new(),
+        preference_outputs: Vec::new(),
+        explicit_excerpt_lengths: HashMap::new(),
         excerpt_length_ns: None,
         excerpt_plans: HashMap::new(),
+        explicit_selection: None,
         selected_images: VecDeque::new(),
         root_path,
         active_playlist: None,
@@ -846,3 +849,45 @@ async fn full_discovery_waits_for_a_coalesced_scan_and_uses_its_final_snapshot()
 
 #[path = "tests/excerpts.rs"]
 mod excerpts;
+
+#[test]
+fn scoped_hard_dislike_skips_automatic_picks_but_allows_explicit_selection() {
+    let blocked = PathBuf::from("a.jpg");
+    let accepted = PathBuf::from("b.jpg");
+    for strategy in [
+        crate::orchestration::SortingStrategy::Loveit,
+        crate::orchestration::SortingStrategy::Random,
+        crate::orchestration::SortingStrategy::Ascending,
+        crate::orchestration::SortingStrategy::Descending,
+    ] {
+        let mut queue = make_test_queue(
+            vec![blocked.clone(), accepted.clone()],
+            strategy,
+            0,
+            HashMap::from([
+                (blocked.clone(), ContentType::Image),
+                (accepted.clone(), ContentType::Image),
+            ]),
+        );
+        queue.preference_outputs.push("DP-1".into());
+        queue
+            .cache
+            .update_taste(&blocked, |record| {
+                record.ratings.push((
+                    crate::cache::taste::DisplayProfile {
+                        name: "DP-1".into(),
+                        width: 1920,
+                        height: 1080,
+                        ppi: None,
+                    },
+                    0.0,
+                ));
+            })
+            .unwrap();
+        assert!(!queue.peek_upcoming_images(4).contains(&blocked));
+        assert_eq!(queue.pick_next(), Some(accepted.clone()));
+        queue.enqueue_selected_image(blocked.clone());
+        assert_eq!(queue.pick_next(), Some(blocked.clone()));
+        assert_eq!(queue.pick_next(), Some(accepted.clone()));
+    }
+}

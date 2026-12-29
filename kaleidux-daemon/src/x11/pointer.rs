@@ -15,7 +15,7 @@ use x11rb::{
 pub(crate) struct DesktopPointer {
     supported: bool,
     regions: HashMap<Window, Vec<[i32; 4]>>,
-    pressed: [Option<(Window, [f32; 2])>; 2],
+    pressed: [Option<(Window, [f32; 2], u32)>; 2],
 }
 
 impl DesktopPointer {
@@ -58,7 +58,7 @@ impl DesktopPointer {
     pub(super) fn retire(&mut self, window: Window) {
         self.regions.remove(&window);
         for pressed in &mut self.pressed {
-            if pressed.is_some_and(|(origin, _)| origin == window) {
+            if pressed.is_some_and(|(origin, _, _)| origin == window) {
                 *pressed = None;
             }
         }
@@ -114,14 +114,14 @@ impl DesktopPointer {
                 event.event_x,
                 event.event_y,
                 event.state,
-                Some((event.detail, true)),
+                Some((event.detail, true, event.time)),
             ),
             Event::ButtonRelease(event) => (
                 event.event,
                 event.event_x,
                 event.event_y,
                 event.state,
-                Some((event.detail, false)),
+                Some((event.detail, false, event.time)),
             ),
             Event::MotionNotify(event) => {
                 (event.event, event.event_x, event.event_y, event.state, None)
@@ -155,11 +155,15 @@ impl DesktopPointer {
             f32::from(y) / renderer.config.height.max(1) as f32,
         ];
         let left = button
-            .filter(|(which, _)| *which == 1)
-            .map_or(state.contains(KeyButMask::BUTTON1), |(_, pressed)| pressed);
+            .filter(|(which, _, _)| *which == 1)
+            .map_or(state.contains(KeyButMask::BUTTON1), |(_, pressed, _)| {
+                pressed
+            });
         let right = button
-            .filter(|(which, _)| *which == 3)
-            .map_or(state.contains(KeyButMask::BUTTON3), |(_, pressed)| pressed);
+            .filter(|(which, _, _)| *which == 3)
+            .map_or(state.contains(KeyButMask::BUTTON3), |(_, pressed, _)| {
+                pressed
+            });
         morph_input::position(
             ctx,
             output,
@@ -172,11 +176,11 @@ impl DesktopPointer {
             !matches!(event, Event::LeaveNotify(_)),
         );
         match button {
-            Some((key @ (1 | 3), true)) => {
-                self.pressed[usize::from(key == 3)] = Some((window, [x, y]))
+            Some((key @ (1 | 3), true, time)) => {
+                self.pressed[usize::from(key == 3)] = Some((window, [x, y], time))
             }
-            Some((key @ (1 | 3), false)) => {
-                if let Some((origin, pressed)) = self.pressed[usize::from(key == 3)].take()
+            Some((key @ (1 | 3), false, time)) => {
+                if let Some((origin, pressed, started)) = self.pressed[usize::from(key == 3)].take()
                     && origin == window
                 {
                     let gesture = if key == 1 {
@@ -184,16 +188,24 @@ impl DesktopPointer {
                     } else {
                         kaleidux_common::MorphGesture::Secondary
                     };
-                    morph_input::activate(ctx, output.clone(), None, pressed, [x, y], gesture);
+                    morph_input::activate(
+                        ctx,
+                        output.clone(),
+                        None,
+                        pressed,
+                        [x, y],
+                        gesture,
+                        time.wrapping_sub(started) >= 500,
+                    );
                 }
             }
-            Some((key @ (4 | 5), true)) => {
+            Some((key @ (4 | 5), true, _)) => {
                 let gesture = if key == 4 {
                     kaleidux_common::MorphGesture::ScrollUp
                 } else {
                     kaleidux_common::MorphGesture::ScrollDown
                 };
-                morph_input::activate(ctx, output.clone(), None, [x, y], [x, y], gesture);
+                morph_input::activate(ctx, output.clone(), None, [x, y], [x, y], gesture, false);
             }
             _ => {}
         }

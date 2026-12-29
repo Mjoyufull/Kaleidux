@@ -1,7 +1,7 @@
 use crate::shaders::Transition;
+use crate::wayland::WallpaperSurface;
 use bytemuck::{Pod, Zeroable};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-use smithay_client_toolkit::shell::wlr_layer::LayerSurface;
 use std::sync::Arc;
 use tracing::info;
 use wayland_client::QueueHandle;
@@ -101,6 +101,7 @@ pub(crate) use reveal_map::RevealMap;
 pub(crate) use transition_asset::{PreparedShader, TransitionAsset};
 
 pub(crate) mod layout;
+pub(crate) use layout::vertical_cover_anchor;
 #[path = "renderer/lifecycle.rs"]
 mod lifecycle;
 
@@ -256,7 +257,7 @@ pub struct TransitionStats {
 pub enum BackendContext<'a> {
     Wayland {
         #[allow(dead_code)]
-        surface: &'a LayerSurface,
+        surface: &'a WallpaperSurface,
         #[allow(dead_code)]
         qh: &'a QueueHandle<crate::wayland::WaylandBackend>,
         presentation: Option<
@@ -284,6 +285,7 @@ struct CudaTextureCache {
     uv_pitch: usize,
     uv_offset: usize,
     timeline: Option<video_interop::CudaVulkanTimeline>,
+    pending_source: Option<(u64, crate::cuda_interop::CudaMapGuard)>,
     failed_source: Option<crate::cuda_interop::CudaMapGuard>,
     width: u32,
     height: u32,
@@ -327,7 +329,7 @@ pub struct Renderer {
     pub ctx: Arc<WgpuContext>,
     surface: Surface<'static>,
     pub config: SurfaceConfiguration,
-    pub(crate) wayland_window: bool,
+    pub(crate) layer_shell: bool,
     pub configured: bool,
     pub needs_redraw: bool,
     pub last_present_time: std::time::Instant,
@@ -346,11 +348,11 @@ pub struct Renderer {
     sampler_linear: wgpu::Sampler,
     composition_texture: Option<wgpu::Texture>,
 
-    current_texture: Option<wgpu::Texture>,
+    current_texture: Option<std::sync::Arc<wgpu::Texture>>,
     current_external_view: Option<Arc<wgpu::TextureView>>,
     current_external_frame: Option<crate::video::GlExternalFrame>,
     current_aspect: f32,
-    prev_texture: Option<wgpu::Texture>,
+    prev_texture: Option<std::sync::Arc<wgpu::Texture>>,
     prev_external_view: Option<Arc<wgpu::TextureView>>,
     prev_external_frame: Option<crate::video::GlExternalFrame>,
     prev_aspect: f32,
@@ -532,7 +534,7 @@ impl Renderer {
             ctx: ctx.clone(),
             surface,
             config,
-            wayland_window,
+            layer_shell: false,
             configured: false,
             needs_redraw: true,
             last_present_time: std::time::Instant::now(),

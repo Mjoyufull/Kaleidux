@@ -10,6 +10,8 @@ pub(crate) mod pointer;
 pub(crate) mod presentation;
 pub(crate) mod startup;
 mod surface_protocols;
+mod window;
+pub use window::WallpaperSurface;
 
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
@@ -105,9 +107,10 @@ pub struct WaylandBackend {
     pub registry_state: RegistryState,
     pub compositor: CompositorState,
     pub output_state: OutputState,
-    pub layer_shell: LayerShell,
+    pub layer_shell: Option<LayerShell>,
+    xdg_shell: Option<smithay_client_toolkit::shell::xdg::XdgShell>,
     pub shm: Shm,
-    pub surfaces: std::collections::HashMap<String, LayerSurface>,
+    pub surfaces: std::collections::HashMap<String, WallpaperSurface>,
     transparent_surfaces: std::collections::HashSet<String>,
     seat_state: SeatState,
     pointer: pointer::DesktopPointer,
@@ -154,7 +157,21 @@ impl WaylandBackend {
     pub fn new(globals: &GlobalList, qh: &QueueHandle<Self>) -> anyhow::Result<Self> {
         let registry_state = RegistryState::new(globals);
         let compositor = CompositorState::bind(globals, qh)?;
-        let layer_shell = LayerShell::bind(globals, qh)?;
+        let layer_shell = if std::env::var_os("KLD_WAYLAND_WINDOW").is_some_and(|v| v == "1") {
+            None
+        } else {
+            LayerShell::bind(globals, qh).ok()
+        };
+        let xdg_shell = if layer_shell.is_none() {
+            warn!(
+                "[WAYLAND] Using XDG fullscreen windows. Desktop stacking requires a compositor rule."
+            );
+            Some(smithay_client_toolkit::shell::xdg::XdgShell::bind(
+                globals, qh,
+            )?)
+        } else {
+            None
+        };
         let shm = Shm::bind(globals, qh)?;
         let output_state = OutputState::new(globals, qh);
         let seat_state = SeatState::new(globals, qh);
@@ -178,6 +195,7 @@ impl WaylandBackend {
             compositor,
             output_state,
             layer_shell,
+            xdg_shell,
             shm,
             surfaces: std::collections::HashMap::new(),
             transparent_surfaces: std::collections::HashSet::new(),
@@ -360,13 +378,11 @@ impl WaylandBackend {
     ) -> anyhow::Result<LayerSurface> {
         let wl_surface = self.compositor.create_surface(qh);
 
-        let layer_surface = self.layer_shell.create_layer_surface(
-            qh,
-            wl_surface,
-            layer,
-            Some(namespace),
-            Some(output),
-        );
+        let layer_surface = self
+            .layer_shell
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Layer shell is unavailable"))?
+            .create_layer_surface(qh, wl_surface, layer, Some(namespace), Some(output));
 
         // Match gSlapper initialization
         layer_surface.set_size(0, 0);
@@ -423,10 +439,18 @@ impl WaylandBackend {
         qh: &QueueHandle<Self>,
         name: String,
         layer: Layer,
-    ) -> anyhow::Result<LayerSurface> {
+    ) -> anyhow::Result<WallpaperSurface> {
         let transparent = matches!(layer, Layer::Top | Layer::Overlay);
-        let layer_surface =
-            self.create_layer_surface_internal(output, qh, layer, "kaleidux-wallpaper")?;
+        let layer_surface = if let Some(shell) = &self.xdg_shell {
+            window::create(shell, &self.compositor, output, qh, &name)
+        } else {
+            WallpaperSurface::Layer(self.create_layer_surface_internal(
+                output,
+                qh,
+                layer,
+                "kaleidux-wallpaper",
+            )?)
+        };
 
         self.configure_wallpaper_surface_protocols(&name, layer_surface.wl_surface(), qh);
         if transparent {
@@ -436,7 +460,10 @@ impl WaylandBackend {
         }
 
         if let Some(_prev) = self.surfaces.insert(name.clone(), layer_surface.clone()) {
-            warn!("[WAYLAND] Replacing existing LayerSurface for {}", name);
+            warn!(
+                "[WAYLAND] Replacing existing wallpaper surface for {}",
+                name
+            );
         }
 
         Ok(layer_surface)

@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub(crate) const LOVE_LIFETIME: Duration = Duration::from_millis(900);
-pub(crate) const LOVE_FRAME_INTERVAL: Duration = Duration::from_millis(33);
+pub(crate) const LOVE_FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
 pub(crate) struct LoveMark {
     pub(crate) source: PathBuf,
-    pub(crate) loved: bool,
+    pub(crate) rating: f32,
     pub(crate) position: [f32; 2],
     pub(crate) animation: Option<Instant>,
     pub(super) composed: bool,
@@ -27,7 +27,7 @@ impl LoveMark {
 #[derive(Clone, Copy)]
 pub(super) struct LoveVisual {
     position: [f32; 2],
-    loved: bool,
+    rating: f32,
     progress: f32,
 }
 
@@ -40,7 +40,7 @@ impl LoveVisual {
             }
             LoveVisual {
                 position: mark.position,
-                loved: mark.loved,
+                rating: mark.rating,
                 progress,
             }
         })
@@ -60,7 +60,13 @@ impl LoveVisual {
         frame.params = [
             love.position[0],
             love.position[1],
-            f32::from(u8::from(love.loved)),
+            if love.rating > 1.0 {
+                1.0
+            } else if love.rating < 1.0 {
+                -1.0
+            } else {
+                0.0
+            },
             1.0,
         ];
         pipeline.write_frame(ctx, frame);
@@ -103,7 +109,7 @@ impl super::super::Renderer {
         &mut self,
         source: &Path,
         position: [f32; 2],
-        loved: bool,
+        rating: f32,
         animation: Option<Instant>,
         composed: bool,
     ) {
@@ -113,7 +119,7 @@ impl super::super::Renderer {
         self.layers.love = Some(LoveMark {
             source: source.to_owned(),
             position,
-            loved,
+            rating,
             animation,
             composed,
         });
@@ -135,13 +141,13 @@ impl super::super::Renderer {
         }
     }
 
-    pub(crate) fn set_loved(&mut self, source: &Path, loved: bool, now: Instant) {
+    pub(crate) fn set_rating(&mut self, source: &Path, rating: f32, now: Instant) {
         if let Some(mark) = &mut self.layers.love
             && mark.source == source
-            && mark.loved != loved
+            && mark.rating != rating
         {
-            mark.loved = loved;
-            mark.animation = loved.then_some(now);
+            mark.rating = rating;
+            mark.animation = (rating != 1.0).then_some(now);
             self.needs_redraw |= mark.composed;
         }
     }

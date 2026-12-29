@@ -1,0 +1,9 @@
+{
+  "maxcount": 32,
+  "emitter": [{ "name": "layerpath", "rate": 4, "placement": "sequential", "sequencecount": 12, "sequenceend": "mirror" }],
+  "initializer": [
+    { "name": "sizerandom", "min": 18, "max": 22 },
+    { "name": "lifetimerandom", "min": 6, "max": 6 }
+  ],
+  "operator": [{ "name": "movementpath", "travel": "overlifetime", "laps": 1, "endbehavior": "mirror" }]
+}

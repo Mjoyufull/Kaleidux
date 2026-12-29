@@ -64,7 +64,7 @@ impl CompiledLayers {
             anyhow::ensure!(
                 pipeline.is_none()
                     || presentation.surface.is_none()
-                    || (renderer.wayland_window
+                    || (renderer.layer_shell
                         && renderer.config.alpha_mode != wgpu::CompositeAlphaMode::Opaque),
                 "Separate morph surfaces require transparent Wayland presentation"
             );
@@ -455,15 +455,55 @@ pub(super) fn love_current(
     output: Option<String>,
     multiplier: f32,
 ) -> anyhow::Result<Response> {
+    rate(ctx, None, output, multiplier)
+}
+
+pub(super) fn rate(
+    ctx: &mut CommandContext<'_>,
+    path: Option<String>,
+    output: Option<String>,
+    multiplier: f32,
+) -> anyhow::Result<Response> {
     let names = targets(ctx.monitor_manager, ctx.renderers, output)?;
-    anyhow::ensure!(names.len() == 1, "Select a single output");
-    let source = ctx
-        .monitor_manager
-        .outputs
-        .get(&names[0])
-        .and_then(|output| output.current_path.as_deref())
-        .ok_or_else(|| anyhow::anyhow!("Output has no wallpaper"))?;
-    Ok(love(ctx, source.to_string_lossy().into_owned(), multiplier))
+    anyhow::ensure!(!names.is_empty(), "No active outputs");
+    anyhow::ensure!(
+        multiplier.is_finite() && multiplier >= 0.0,
+        "Invalid rating multiplier"
+    );
+    let selections: Vec<_> = names
+        .into_iter()
+        .map(|name| {
+            let source = if let Some(path) = &path {
+                let path = std::path::PathBuf::from(path);
+                path.canonicalize().unwrap_or(path)
+            } else {
+                ctx.monitor_manager
+                    .outputs
+                    .get(&name)
+                    .and_then(|output| output.current_path.clone())
+                    .ok_or_else(|| anyhow::anyhow!("Output {name} has no wallpaper"))?
+            };
+            Ok::<_, anyhow::Error>((name, source))
+        })
+        .collect::<anyhow::Result<_>>()?;
+    for (name, source) in selections {
+        let renderer = &ctx.renderers[&name];
+        if !ctx.monitor_manager.has_display_profile(&name) {
+            ctx.monitor_manager
+                .register_display(crate::cache::taste::DisplayProfile {
+                    name: name.clone(),
+                    width: renderer.config.width,
+                    height: renderer.config.height,
+                    ppi: None,
+                });
+        }
+        ctx.monitor_manager
+            .rate_wallpaper(&source, &name, multiplier)?;
+        if let Some(renderer) = ctx.renderers.get_mut(&name) {
+            renderer.set_rating(&source, multiplier, std::time::Instant::now());
+        }
+    }
+    Ok(Response::Ok)
 }
 
 fn targets(

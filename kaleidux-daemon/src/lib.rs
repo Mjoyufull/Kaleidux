@@ -6,6 +6,7 @@
 )]
 
 pub mod background;
+mod bounded_process;
 pub mod cache;
 pub mod content;
 pub mod cuda_interop;

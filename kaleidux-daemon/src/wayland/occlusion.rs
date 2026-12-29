@@ -17,6 +17,7 @@ pub(crate) struct Fullscreen {
 
 #[derive(Default)]
 struct Window {
+    wallpaper: bool,
     outputs: HashSet<ObjectId>,
     fullscreen_and_active: bool,
     committed_outputs: HashSet<ObjectId>,
@@ -128,8 +129,9 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for super::WaylandBackend {
             Event::OutputLeave { output } => {
                 window.outputs.remove(&output.id());
             }
+            Event::AppId { app_id } => window.wallpaper = app_id == "org.kaleidux.Wallpaper",
             Event::State { state } => window.fullscreen_and_active = fullscreen_and_active(&state),
-            Event::Done if window.fullscreen_and_active => {
+            Event::Done if window.fullscreen_and_active && !window.wallpaper => {
                 if window.committed_outputs != window.outputs {
                     window.committed_outputs.clone_from(&window.outputs);
                     backend.fullscreen.rebuild_coverage();

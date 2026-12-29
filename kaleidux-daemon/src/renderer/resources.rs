@@ -134,7 +134,7 @@ impl super::Renderer {
                 self.name, reason
             );
             if let Some((w, h)) = self.prev_texture_size.take() {
-                self.ctx.return_texture_to_pool(prev_tex, w, h);
+                self.ctx.return_shared_texture_to_pool(prev_tex, w, h);
             }
         }
         self.prev_texture_view = None;
@@ -165,12 +165,27 @@ impl super::Renderer {
     }
 
     pub fn retained_texture_footprint(&self) -> RetainedTextureFootprint {
+        self.unique_texture_footprint(&mut std::collections::HashSet::new())
+    }
+
+    pub(crate) fn unique_texture_footprint(
+        &self,
+        seen: &mut std::collections::HashSet<usize>,
+    ) -> RetainedTextureFootprint {
         let current_bytes = match (self.current_texture.as_ref(), self.current_texture_size) {
-            (Some(texture), Some((w, h))) => texture_byte_size(w, h, texture.mip_level_count()),
+            (Some(texture), Some((w, h)))
+                if seen.insert(std::sync::Arc::as_ptr(texture) as usize) =>
+            {
+                texture_byte_size(w, h, texture.mip_level_count())
+            }
             _ => 0,
         };
         let prev_bytes = match (self.prev_texture.as_ref(), self.prev_texture_size) {
-            (Some(texture), Some((w, h))) => texture_byte_size(w, h, texture.mip_level_count()),
+            (Some(texture), Some((w, h)))
+                if seen.insert(std::sync::Arc::as_ptr(texture) as usize) =>
+            {
+                texture_byte_size(w, h, texture.mip_level_count())
+            }
             _ => 0,
         };
         let transition_composition_bytes = if self.composition_texture.is_some() {

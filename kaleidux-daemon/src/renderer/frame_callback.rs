@@ -1,5 +1,6 @@
 use crate::observability::present::FrameCallbackKind;
-use smithay_client_toolkit::shell::{WaylandSurface, wlr_layer::LayerSurface};
+use crate::wayland::WallpaperSurface;
+use smithay_client_toolkit::shell::WaylandSurface;
 use std::sync::OnceLock;
 use tracing::warn;
 use wayland_client::{Proxy, QueueHandle};
@@ -39,7 +40,7 @@ impl super::Renderer {
     /// This should be called when we need to render, and we'll wait for the callback
     pub fn request_frame_callback(
         &mut self,
-        layer_surface: &LayerSurface,
+        layer_surface: &WallpaperSurface,
         qh: &QueueHandle<crate::wayland::WaylandBackend>,
     ) -> bool {
         if !self.arm_frame_callback(layer_surface, qh) {
@@ -56,7 +57,7 @@ impl super::Renderer {
 
     pub(super) fn arm_frame_callback_for_present(
         &mut self,
-        layer_surface: &LayerSurface,
+        layer_surface: &WallpaperSurface,
         qh: &QueueHandle<crate::wayland::WaylandBackend>,
     ) -> bool {
         self.arm_frame_callback(layer_surface, qh)
@@ -64,7 +65,7 @@ impl super::Renderer {
 
     fn arm_frame_callback(
         &mut self,
-        layer_surface: &LayerSurface,
+        layer_surface: &WallpaperSurface,
         qh: &QueueHandle<crate::wayland::WaylandBackend>,
     ) -> bool {
         if !self.can_request_frame_callback() {
